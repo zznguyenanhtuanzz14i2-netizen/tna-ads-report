@@ -1,0 +1,106 @@
+<?php
+/**
+ * Công thức tính tiền – hàm thuần (không đụng DB) để dễ kiểm thử.
+ *
+ * Mỗi tháng:
+ *   chi phí  = tổng chi tiêu FB + Google (VNĐ, làm tròn)
+ *   phí DV   = % (15% nếu chi phí tháng < ngưỡng 10tr, 10% nếu >= ngưỡng)  HOẶC  số tiền cố định
+ *              (phí cố định chỉ tính khi tháng đó có phát sinh chi tiêu)
+ *   VAT      = (chi phí + phí DV) × 10%
+ *   phải thu = chi phí + phí DV + VAT
+ *   dư cuối  = dư đầu (= dư cuối tháng trước) + tiền khách chuyển trong tháng − phải thu
+ */
+if (!defined('ABSPATH')) exit;
+
+class TNAR_Calc {
+
+    /** % phí áp dụng cho một tháng (chỉ dùng khi fee_type = percent) */
+    public static function fee_rate($month_spend, $client, $s) {
+        if (isset($client['fee_percent']) && $client['fee_percent'] !== '' && $client['fee_percent'] !== null && (float) $client['fee_percent'] > 0) {
+            return (float) $client['fee_percent']; // % riêng của khách (nếu có nhập)
+        }
+        return ($month_spend >= (float) $s['tier_threshold']) ? (float) $s['fee_high'] : (float) $s['fee_low'];
+    }
+
+    /** Tính tiền của 1 tháng từ chi phí */
+    public static function month_charge($spend, $client, $s) {
+        $spend = (int) round((float) $spend);
+        $rate  = 0.0;
+        if (($client['fee_type'] ?? 'percent') === 'fixed') {
+            $fee = $spend > 0 ? (int) round((float) $client['fee_fixed']) : 0;
+        } else {
+            $rate = self::fee_rate($spend, $client, $s);
+            $fee  = (int) round($spend * $rate / 100);
+        }
+        $vat   = (int) round(($spend + $fee) * (float) $s['vat_rate'] / 100);
+        return array(
+            'spend'    => $spend,
+            'fee_rate' => $rate,
+            'fee'      => $fee,
+            'vat'      => $vat,
+            'total'    => $spend + $fee + $vat,
+        );
+    }
+
+    /** Danh sách tháng 'YYYY-MM' từ $from đến $to (bao gồm cả 2 đầu) */
+    public static function months_between($from, $to) {
+        $out = array();
+        if (!preg_match('/^\d{4}-\d{2}$/', $from) || !preg_match('/^\d{4}-\d{2}$/', $to) || $from > $to) {
+            return $out;
+        }
+        list($y, $m) = array_map('intval', explode('-', $from));
+        $guard = 0;
+        while ($guard++ < 600) {
+            $key = sprintf('%04d-%02d', $y, $m);
+            $out[] = $key;
+            if ($key === $to) break;
+            $m++;
+            if ($m > 12) { $m = 1; $y++; }
+        }
+        return $out;
+    }
+
+    /**
+     * Sổ cái theo tháng.
+     * @param array  $client         dòng khách (fee_type, fee_fixed, fee_percent, opening_balance, start_month)
+     * @param array  $spend_by_month ['YYYY-MM' => chi phí]
+     * @param array  $paid_by_month  ['YYYY-MM' => tiền khách chuyển]
+     * @param array  $s              cài đặt
+     * @param string $upto           tháng cuối cần tính 'YYYY-MM'
+     * @return array ['YYYY-MM' => [spend, fee_rate, fee, vat, total, opening, paid, closing]]
+     */
+    public static function ledger($client, $spend_by_month, $paid_by_month, $s, $upto) {
+        $start = $client['start_month'];
+        // Nếu có chi tiêu/tiền chuyển trước tháng bắt đầu thì vẫn bắt đầu từ tháng bắt đầu (bỏ qua dữ liệu cũ hơn)
+        $rows = array();
+        $balance = (int) round((float) ($client['opening_balance'] ?? 0));
+        foreach (self::months_between($start, $upto) as $mo) {
+            $c = self::month_charge($spend_by_month[$mo] ?? 0, $client, $s);
+            $paid = (int) round((float) ($paid_by_month[$mo] ?? 0));
+            $c['opening'] = $balance;
+            $c['paid']    = $paid;
+            $c['closing'] = $balance + $paid - $c['total'];
+            $balance = $c['closing'];
+            $rows[$mo] = $c;
+        }
+        return $rows;
+    }
+
+    /**
+     * Tiền bị trừ mỗi ngày (đã gồm phí + VAT) dựa trên chi tiêu trung bình/ngày.
+     * Phí cố định đã trừ trọn trong tháng nên không cộng vào mức trừ hằng ngày.
+     */
+    public static function daily_burn($avg_daily_spend, $client, $current_rate, $s) {
+        $vat = 1 + (float) $s['vat_rate'] / 100;
+        if (($client['fee_type'] ?? 'percent') === 'fixed') {
+            return $avg_daily_spend * $vat;
+        }
+        return $avg_daily_spend * (1 + $current_rate / 100) * $vat;
+    }
+
+    /** Số ngày còn chạy được; null nếu không chi tiêu (không xác định) */
+    public static function days_left($balance, $burn) {
+        if ($burn <= 0) return null;
+        return $balance / $burn;
+    }
+}
