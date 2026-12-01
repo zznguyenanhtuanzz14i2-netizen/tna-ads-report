@@ -267,28 +267,28 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
         echo TNAR_Range::picker(self::url(), $rg, $hidden);
         list($un_n, $un_amt) = TNAR_DB::unassigned($rg['from'], $rg['to']);
         if ($un_n) echo '<div class="msg err"><b>' . (int) $un_n . ' chiến dịch chưa gán khách</b> – đã tiêu ' . self::money($un_amt) . ' đ trong khoảng đã chọn nhưng chưa tính cho ai. <a href="' . esc_url(self::url(array('tab' => 'campaigns', 'view' => 'un'))) . '">Gán ngay →</a></div>';
-        echo '<div class="card" style="padding:0;overflow-x:auto"><table><thead><tr><th>Khách</th><th class="num">Chi phí</th><th class="num">Phí DV</th><th class="num">VAT</th><th class="num">Phải thu</th><th class="num">Đã chuyển</th><th class="num">Số dư hiện tại</th><th class="num">TB trừ/ngày</th><th class="num">Còn chạy</th><th>Link báo cáo</th></tr></thead><tbody>';
-        if (!$clients) echo '<tr><td colspan="10" class="muted">Chưa có khách. <a href="' . esc_url(self::url(array('tab' => 'clients', 'edit' => 'new'))) . '">Thêm khách đầu tiên</a></td></tr>';
-        $tot = array('spend' => 0, 'fee' => 0, 'vat' => 0, 'total' => 0, 'paid' => 0, 'pos' => 0, 'neg' => 0);
+        echo '<div class="card" style="padding:0;overflow-x:auto"><table><thead><tr><th>Khách</th><th class="num">Chi phí FB</th><th class="num">Chi phí Google</th><th class="num">Phí DV</th><th class="num">VAT</th><th class="num">Phải thu</th><th class="num">Đã chuyển</th><th class="num">Số dư hiện tại</th><th class="num">TB trừ/ngày</th><th class="num">Còn chạy</th><th>Link báo cáo</th></tr></thead><tbody>';
+        if (!$clients) echo '<tr><td colspan="11" class="muted">Chưa có khách. <a href="' . esc_url(self::url(array('tab' => 'clients', 'edit' => 'new'))) . '">Thêm khách đầu tiên</a></td></tr>';
+        $tot = array('fb' => 0, 'gg' => 0, 'fee' => 0, 'vat' => 0, 'total' => 0, 'paid' => 0, 'pos' => 0, 'neg' => 0);
         $qs = array_intersect_key($_GET, array_flip(array('p', 'from', 'to', 'm1', 'm2')));
         foreach ($clients as $c) {
             $sum = TNAR_DB::summary($c);
             $r = TNAR_DB::range_summary($c, $rg['from'], $rg['to']);
             $warn = $c['active'] && $sum['days_left'] !== null && $sum['days_left'] < (float) $c['alert_days'];
             if ($c['active']) {
-                foreach (array('spend', 'fee', 'vat', 'total', 'paid') as $k) $tot[$k] += $r[$k];
+                foreach (array('fb', 'gg', 'fee', 'vat', 'total', 'paid') as $k) $tot[$k] += $r[$k];
                 if ($sum['balance'] >= 0) $tot['pos'] += $sum['balance']; else $tot['neg'] += $sum['balance'];
             }
             $link = TNAR_Report::url($c);
             $link_rg = $qs ? add_query_arg(array_map('rawurlencode', array_map('wp_unslash', $qs)), $link) : $link;
             echo '<tr class="' . ($warn ? 'warn' : '') . '"><td><a href="' . esc_url(self::url(array('tab' => 'clients', 'edit' => $c['id']))) . '"><b>' . self::e($c['name']) . '</b></a>' . ($c['active'] ? '' : ' <span class="muted small">(tạm tắt)</span>') . '</td>';
-            echo '<td class="num">' . self::money($r['spend']) . '</td><td class="num">' . self::money($r['fee']) . '</td><td class="num">' . self::money($r['vat']) . '</td><td class="num"><b>' . self::money($r['total']) . '</b></td><td class="num pos">' . self::money($r['paid']) . '</td>';
+            echo '<td class="num">' . ($r['fb'] ? self::money($r['fb']) : '<span class="muted">—</span>') . '</td><td class="num">' . ($r['gg'] ? self::money($r['gg']) : '<span class="muted">—</span>') . '</td><td class="num">' . self::money($r['fee']) . '</td><td class="num">' . self::money($r['vat']) . '</td><td class="num"><b>' . self::money($r['total']) . '</b></td><td class="num pos">' . self::money($r['paid']) . '</td>';
             echo '<td class="num ' . ($sum['balance'] < 0 ? 'neg' : '') . '"><b>' . self::money($sum['balance']) . '</b></td><td class="num">' . self::money($sum['burn']) . '</td>';
             echo '<td class="num ' . ($warn ? 'neg' : '') . '">' . ($sum['days_left'] === null ? '—' : self::e(number_format(max(0, $sum['days_left']), 1, ',', '.')) . ' ngày') . '</td>';
             echo '<td class="row" style="flex-wrap:nowrap"><a href="' . esc_url($link_rg) . '" target="_blank">Mở</a> · <a href="#" onclick="navigator.clipboard.writeText(\'' . esc_js($link) . '\');this.textContent=\'Đã copy\';return false;">Copy link</a> · <a href="' . esc_url(self::url(array('tab' => 'payments', 'client' => $c['id']))) . '">+ Tiền</a></td></tr>';
         }
         if ($clients) {
-            echo '<tr class="tot"><td>Tổng (khách đang chạy)</td><td class="num">' . self::money($tot['spend']) . '</td><td class="num">' . self::money($tot['fee']) . '</td><td class="num">' . self::money($tot['vat']) . '</td><td class="num">' . self::money($tot['total']) . '</td><td class="num">' . self::money($tot['paid']) . '</td><td class="num">Còn dư: ' . self::money($tot['pos']) . '<br><span class="neg">Đang thiếu: ' . self::money(-$tot['neg']) . '</span></td><td></td><td></td><td></td></tr>';
+            echo '<tr class="tot"><td>Tổng (khách đang chạy)</td><td class="num">' . self::money($tot['fb']) . '</td><td class="num">' . self::money($tot['gg']) . '</td><td class="num">' . self::money($tot['fee']) . '</td><td class="num">' . self::money($tot['vat']) . '</td><td class="num">' . self::money($tot['total']) . '</td><td class="num">' . self::money($tot['paid']) . '</td><td class="num">Còn dư: ' . self::money($tot['pos']) . '<br><span class="neg">Đang thiếu: ' . self::money(-$tot['neg']) . '</span></td><td></td><td></td><td></td></tr>';
         }
         echo '</tbody></table></div>';
         echo '<p class="muted small">Chi phí, Phí DV, VAT, Phải thu, Đã chuyển: theo khoảng ngày đang chọn (phí cố định tính trọn phí của mỗi tháng có chi tiêu trong khoảng). Số dư hiện tại, TB trừ/ngày, Còn chạy: luôn tính tới hôm nay.</p>';

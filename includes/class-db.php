@@ -416,6 +416,10 @@ class TNAR_DB {
         $c['paid'] = (int) round(self::paid_between($client['id'], max($from, $client['start_month'] . '-01'), $to));
         $fb = 0; $gg = 0;
         foreach (($sf > $to ? array() : self::daily($client['id'], $sf, $to)) as $r) { if ($r['platform'] === 'meta') $fb += $r['spend']; else $gg += $r['spend']; }
+        // Làm tròn từng nền tảng, phần lệch làm tròn dồn vào nền tảng lớn hơn để FB + Google = tổng chi phí
+        $fb = (int) round($fb); $gg = (int) round($gg);
+        $diff = $c['spend'] - ($fb + $gg);
+        if ($diff !== 0) { if ($fb >= $gg) $fb += $diff; else $gg += $diff; }
         $c['fb'] = $fb; $c['gg'] = $gg;
         return $c;
     }

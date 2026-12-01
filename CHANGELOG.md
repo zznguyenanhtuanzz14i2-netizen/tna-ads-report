@@ -1,5 +1,9 @@
 # Lịch sử phiên bản
 
+## 1.3.3
+- Tổng quan: tách cột Chi phí FB và Chi phí Google.
+- Báo cáo khách: bảng tính tách dòng Chi phí Facebook / Chi phí Google.
+
 ## 1.3.2
 - "Ngày bắt đầu tính" theo ngày (thay cho tháng): chi phí trước ngày này không tính; tiền nạp trong tháng bắt đầu vẫn cộng.
 - Khách bắt đầu sau ngày 01: tháng lẻ đầu tiên không tính phí cố định.

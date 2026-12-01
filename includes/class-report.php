@@ -139,7 +139,8 @@ th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}th
 <table class="calc">
 <tr><td>Số dư đầu tháng</td><td class="<?php echo $row['opening'] < 0 ? 'neg' : ''; ?>"><?php echo esc_html(self::money($row['opening'])); ?></td></tr>
 <tr><td>(+) Khách chuyển trong tháng</td><td><?php echo esc_html(self::money($row['paid'])); ?></td></tr>
-<tr><td>Chi phí chạy quảng cáo</td><td><?php echo esc_html(self::money($row['spend'])); ?></td></tr>
+<tr><td>Chi phí Facebook</td><td><?php echo esc_html(self::money($rs['fb'])); ?></td></tr>
+<tr><td>Chi phí Google</td><td><?php echo esc_html(self::money($rs['gg'])); ?></td></tr>
 <tr><td><?php echo esc_html($fee_label); ?></td><td><?php echo esc_html(self::money($row['fee'])); ?></td></tr>
 <tr><td>VAT <?php echo esc_html((float) $s['vat_rate']); ?>% (trên chi phí + phí dịch vụ)</td><td><?php echo esc_html(self::money($row['vat'])); ?></td></tr>
 <tr><td>(−) Tổng phải thu</td><td><?php echo esc_html(self::money($row['total'])); ?></td></tr>
@@ -148,7 +149,8 @@ th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}th
 <?php else : ?>
 <div class="box"><h2>Bảng tính <?php echo esc_html(mb_strtolower($rg['label'])); ?></h2>
 <table class="calc">
-<tr><td>Chi phí chạy quảng cáo</td><td><?php echo esc_html(self::money($rs['spend'])); ?></td></tr>
+<tr><td>Chi phí Facebook</td><td><?php echo esc_html(self::money($rs['fb'])); ?></td></tr>
+<tr><td>Chi phí Google</td><td><?php echo esc_html(self::money($rs['gg'])); ?></td></tr>
 <tr><td><?php echo esc_html($fee_label); ?></td><td><?php echo esc_html(self::money($rs['fee'])); ?></td></tr>
 <tr><td>VAT <?php echo esc_html((float) $s['vat_rate']); ?>% (trên chi phí + phí dịch vụ)</td><td><?php echo esc_html(self::money($rs['vat'])); ?></td></tr>
 <tr class="total"><td>Tổng phải thu trong khoảng</td><td><?php echo esc_html(self::money($rs['total'])); ?></td></tr>
