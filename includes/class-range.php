@@ -18,7 +18,7 @@ class TNAR_Range {
         );
     }
 
-    private static function is_date($v) { return is_string($v) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $v) && strtotime($v); }
+    private static function is_date($v) { return is_string($v) && preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $v, $m) && checkdate((int) $m[2], (int) $m[3], (int) $m[1]); }
     private static function is_month($v) { return is_string($v) && preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $v); }
 
     /** Trả về ['from','to','preset','label','single_month' => 'YYYY-MM'|null] */

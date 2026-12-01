@@ -291,7 +291,7 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
             echo '<tr class="tot"><td>Tổng (khách đang chạy)</td><td class="num">' . self::money($tot['fb']) . '</td><td class="num">' . self::money($tot['gg']) . '</td><td class="num">' . self::money($tot['fee']) . '</td><td class="num">' . self::money($tot['vat']) . '</td><td class="num">' . self::money($tot['total']) . '</td><td class="num">' . self::money($tot['paid']) . '</td><td class="num">Còn dư: ' . self::money($tot['pos']) . '<br><span class="neg">Đang thiếu: ' . self::money(-$tot['neg']) . '</span></td><td></td><td></td><td></td></tr>';
         }
         echo '</tbody></table></div>';
-        echo '<p class="muted small">Chi phí, Phí DV, VAT, Phải thu, Đã chuyển: theo khoảng ngày đang chọn (phí cố định tính trọn phí của mỗi tháng có chi tiêu trong khoảng). Số dư hiện tại, TB trừ/ngày, Còn chạy: luôn tính tới hôm nay.</p>';
+        echo '<p class="muted small">Chi phí, Phí DV, VAT, Phải thu, Đã chuyển: theo khoảng ngày đang chọn (phí cố định tính trọn phí của mỗi tháng có chi tiêu trong khoảng). VAT tính trên chi phí quảng cáo (không tính trên phí DV). Số dư hiện tại, TB trừ/ngày, Còn chạy: luôn tính tới hôm nay.</p>';
 
         $meta_log = get_option('tnar_meta_log');
         $g_last = get_option('tnar_google_last');
@@ -329,7 +329,7 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
                 $nm = $seen[$a['platform'] . ':' . $a['account_id']]['name'] ?? '';
                 $accs .= '<div><span class="tag ' . esc_attr($a['platform']) . '">' . ($a['platform'] === 'meta' ? 'FB' : 'GG') . '</span>' . self::e(TNAR_DB::fmt_account($a['platform'], $a['account_id'])) . ($nm ? ' <span class="muted small">' . self::e($nm) . '</span>' : '') . '</div>';
             }
-            $fee = $c['fee_type'] === 'fixed' ? 'Cố định ' . self::money($c['fee_fixed']) . ' đ/tháng' : ((float) $c['fee_percent'] > 0 ? (float) $c['fee_percent'] . '%' : 'Theo bậc');
+            $fee = $c['fee_type'] === 'fixed' ? 'Cố định ' . self::money($c['fee_fixed']) . ' đ/tháng' : (($c['fee_percent'] !== null && $c['fee_percent'] !== '') ? (float) $c['fee_percent'] . '%' : 'Theo bậc');
             echo '<tr><td><a href="' . esc_url(self::url(array('tab' => 'clients', 'edit' => $c['id']))) . '"><b>' . self::e($c['name']) . '</b></a></td><td>' . ($c['codes'] ? '<span class="code">' . self::e($c['codes']) . '</span>' : '<span class="muted">—</span>') . '</td><td>' . ($accs ?: '<span class="muted">—</span>') . '</td><td>' . self::e($fee) . '</td><td>' . self::e($c['start_month']) . '</td><td class="small">' . self::e($c['emails']) . '</td><td>' . ($c['active'] ? '<span class="pos">Đang chạy</span>' : '<span class="muted">Tạm tắt</span>') . '</td><td><a class="btn sm sec" href="' . esc_url(self::url(array('tab' => 'clients', 'edit' => $c['id']))) . '">Sửa</a></td></tr>';
         }
         echo '</tbody></table></div>';
@@ -359,7 +359,7 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
         }
         echo '<div class="hint">Tick nếu TK chỉ chạy cho khách này: mọi chiến dịch trong TK tự tính cho khách (không cần mã). TK dùng chung nhiều khách thì <b>không tick</b>, dùng Mã khách.</div></div>';
         echo '<label>Cách tính phí dịch vụ</label><div>';
-        echo '<div class="row"><label><input type="radio" name="fee_type" value="percent" ' . checked($c['fee_type'], 'percent', false) . '> Theo % chi phí</label><input type="number" step="0.1" min="0" max="100" name="fee_percent" class="w-s" placeholder="tự động" value="' . esc_attr((float) $c['fee_percent'] > 0 ? (float) $c['fee_percent'] : '') . '">%</div>';
+        echo '<div class="row"><label><input type="radio" name="fee_type" value="percent" ' . checked($c['fee_type'], 'percent', false) . '> Theo % chi phí</label><input type="number" step="0.1" min="0" max="100" name="fee_percent" class="w-s" placeholder="tự động" value="' . esc_attr(($c['fee_percent'] !== null && $c['fee_percent'] !== '') ? (float) $c['fee_percent'] : '') . '">%</div>';
         echo '<div class="hint">Để trống = theo bậc (chi phí tháng dưới ' . self::money($s['tier_threshold']) . ' đ: ' . (float) $s['fee_low'] . '%, từ mức này trở lên: ' . (float) $s['fee_high'] . '%).</div>';
         echo '<div class="row" style="margin-top:10px"><label><input type="radio" name="fee_type" value="fixed" ' . checked($c['fee_type'], 'fixed', false) . '> Cố định</label><input type="text" name="fee_fixed" class="w-m" value="' . esc_attr($c['fee_fixed'] ? self::money($c['fee_fixed']) : '') . '"> đ/tháng</div>';
         echo '<div class="hint">Phí cố định chỉ tính ở tháng có phát sinh chi tiêu.</div></div>';
@@ -499,7 +499,7 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
         echo '<label>Phiên bản Graph API</label><div><input type="text" name="meta_version" class="w-s" value="' . esc_attr($s['meta_version']) . '"><div class="hint">Khi Facebook báo phiên bản hết hạn thì đổi lên số mới hơn.</div></div>';
         echo '<label>Mỗi giờ lấy lại số của</label><div><input type="number" name="meta_days_back" min="1" max="30" class="w-s" value="' . (int) $s['meta_days_back'] . '"> ngày gần nhất</div>';
         echo '<h2 style="grid-column:1/-1;margin:10px 0 0">Cách tính tiền</h2>';
-        echo '<label>VAT</label><div><input type="number" step="0.1" name="vat_rate" class="w-s" value="' . esc_attr($s['vat_rate']) . '"> % <span class="muted small">tính trên (chi phí + phí dịch vụ)</span></div>';
+        echo '<label>VAT</label><div><input type="number" step="0.1" name="vat_rate" class="w-s" value="' . esc_attr($s['vat_rate']) . '"> % <span class="muted small">tính trên chi phí quảng cáo (không tính trên phí dịch vụ)</span></div>';
         echo '<label>Phí theo bậc</label><div class="row">Chi phí tháng dưới <input type="text" name="tier_threshold" class="w-m" value="' . esc_attr(self::money($s['tier_threshold'])) . '"> đ: <input type="number" step="0.1" name="fee_low" class="w-s" value="' . esc_attr($s['fee_low']) . '">% ; từ mức này trở lên: <input type="number" step="0.1" name="fee_high" class="w-s" value="' . esc_attr($s['fee_high']) . '">%</div>';
         echo '<h2 style="grid-column:1/-1;margin:10px 0 0">Cảnh báo email</h2>';
         echo '<label>Bật cảnh báo</label><div><label><input type="checkbox" name="alert_enabled" value="1" ' . checked($s['alert_enabled'], 1, false) . '> Gửi email khi số dư chỉ đủ chạy dưới số ngày đặt ở từng khách</label></div>';

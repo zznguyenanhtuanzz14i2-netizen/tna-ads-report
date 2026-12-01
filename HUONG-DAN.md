@@ -49,7 +49,7 @@ wget -q -O - https://dichvuquangcaooto.online/wp-cron.php?doing_wp_cron >/dev/nu
 ```
 
 ## Công thức
-- Phí % = chi phí tháng × (15% nếu < 10tr, 10% nếu ≥ 10tr) – tạm tính, chốt cuối tháng. Hoặc phí cố định/tháng (chỉ tháng có chi tiêu).
-- VAT = 10% × (chi phí + phí). Phải thu = chi phí + phí + VAT.
+- Phí % = chi phí tháng × (15% nếu < 10tr, 10% nếu ≥ 10tr; hoặc % riêng của khách, nhập 0 = miễn phí DV, để trống = theo bậc) – tạm tính, chốt cuối tháng. Hoặc phí cố định/tháng (chỉ tháng có chi tiêu).
+- VAT = 10% × chi phí quảng cáo (FB + Google), **không** tính trên phí dịch vụ. Phải thu = chi phí + phí + VAT. VD 8tr, phí 15%: phí 1.200.000, VAT 800.000, phải thu 10.000.000.
 - Số dư cuối tháng = dư đầu tháng + tiền khách chuyển − phải thu (chuyển sang tháng sau).
-- Còn chạy được = số dư ÷ (chi phí TB 7 ngày × (1 + % phí) × 1,1). Cảnh báo email khi dưới 3 ngày (đổi theo khách), tối đa 1 email/khách/ngày, 8h–20h.
+- Còn chạy được = số dư ÷ (chi phí TB 7 ngày × (1 + % phí + 10% VAT); phí cố định: × 1,1). Cảnh báo email khi dưới 3 ngày (đổi theo khách), tối đa 1 email/khách/ngày, 8h–20h.

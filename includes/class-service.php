@@ -20,6 +20,12 @@ class TNAR_Service {
         $start = substr($sdate, 0, 7);
         $fee_type = (($p['fee_type'] ?? '') === 'fixed') ? 'fixed' : 'percent';
         $fee_pct = trim((string) ($p['fee_percent'] ?? ''));
+        // Mã khách chỉ gồm chữ/số viết liền: báo lỗi thay vì âm thầm bỏ ký tự (KIA-QB → KIAQB sẽ không khớp tên "KIA-QB | …")
+        foreach (preg_split('/[,;\s]+/', (string) ($p['codes'] ?? ''), -1, PREG_SPLIT_NO_EMPTY) as $raw) {
+            if (preg_match('/[^A-Z0-9]/', strtoupper(remove_accents($raw)))) {
+                return array('ok' => false, 'msg' => 'Mã khách "' . sanitize_text_field($raw) . '" không hợp lệ: mã chỉ gồm chữ và số viết liền (VD KIAQB), nhiều mã cách nhau dấu phẩy.', 'id' => $id);
+            }
+        }
         $codes = TNAR_DB::parse_codes($p['codes'] ?? '');
         $data = array(
             'name'            => sanitize_text_field($p['name'] ?? ''),
@@ -96,12 +102,14 @@ class TNAR_Service {
         global $wpdb;
         $cid = (int) ($p['client_id'] ?? 0);
         $amount = TNAR_DB::parse_money($p['amount'] ?? '');
-        $date = preg_match('/^\d{4}-\d{2}-\d{2}$/', $p['pay_date'] ?? '') ? $p['pay_date'] : current_time('Y-m-d');
+        $today = current_time('Y-m-d');
+        $date = preg_match('/^\d{4}-\d{2}-\d{2}$/', $p['pay_date'] ?? '') ? $p['pay_date'] : $today;
         $c = TNAR_DB::client($cid);
         if (!$c || $amount === 0) return array('ok' => false, 'msg' => 'Chọn khách và nhập số tiền khác 0');
+        if (!checkdate((int) substr($date, 5, 2), (int) substr($date, 8, 2), (int) substr($date, 0, 4))) return array('ok' => false, 'msg' => 'Ngày chuyển không hợp lệ');
+        if ($date > $today) return array('ok' => false, 'msg' => 'Ngày chuyển (' . date('d/m/Y', strtotime($date)) . ') ở tương lai – chỉ nhập khoản tiền đã nhận (tới hôm nay).');
         $wpdb->insert(TNAR_DB::t('payments'), array('client_id' => $cid, 'pay_date' => $date, 'amount' => $amount, 'note' => sanitize_text_field($p['note'] ?? ''), 'created_at' => current_time('mysql')));
-        // Có tiền mới → cho phép cảnh báo lại nếu vẫn chưa đủ
-        if ($amount > 0) $wpdb->update(TNAR_DB::t('clients'), array('last_alert' => null), array('id' => $cid));
+        // Không reset last_alert: nếu hôm nay đã gửi cảnh báo thì không gửi email thứ 2 trong ngày (mai sẽ xét lại)
         $msg = sprintf('Đã thêm %s đ cho %s.', self::money($amount), $c['name']);
         if (substr($date, 0, 7) < $c['start_month']) $msg .= ' LƯU Ý: ngày chuyển trước tháng bắt đầu tính của khách (' . date('d/m/Y', strtotime(TNAR_Calc::start_date($c))) . ') nên chưa được cộng vào số dư. Muốn tính, hãy sửa "Ngày bắt đầu tính" của khách.';
         return array('ok' => true, 'msg' => $msg, 'client_id' => $cid);

@@ -102,6 +102,10 @@ class TNAR_DB {
         $prev = get_option('tnar_db_version');
         update_option('tnar_db_version', TNAR_VERSION);
 
+        // 1.3.4: chi tiêu lưu số nguyên VNĐ → làm tròn dữ liệu cũ (ROUND chạy được trên MySQL và SQLite)
+        if ($prev && version_compare($prev, '1.3.4', '<')) {
+            $wpdb->query("UPDATE " . self::t('spend') . " SET spend = ROUND(spend) WHERE spend <> ROUND(spend)");
+        }
         if ($prev && version_compare($prev, '1.3.2', '<')) {
             global $wpdb;
             $wpdb->query("UPDATE " . self::t('clients') . " SET start_date = CONCAT(start_month, '-01') WHERE start_date IS NULL");
@@ -128,10 +132,12 @@ class TNAR_DB {
         return $id;
     }
 
-    /** '5.000.000', '5,000,000 đ' -> 5000000 ; cho phép số âm */
+    /** '5.000.000', '5,000,000 đ' -> 5000000 ; '1.500.000,5' / '5,000,000.75' -> bỏ phần thập phân ; cho phép số âm */
     public static function parse_money($v) {
         $v = trim((string) $v);
         $neg = (strpos($v, '-') === 0);
+        // Kết thúc bằng dấu thập phân + 1–2 chữ số (sau đó chỉ còn chữ/khoảng trắng như ' đ') → bỏ phần lẻ
+        $v = preg_replace('/(?<=\d)[.,]\d{1,2}(?=\D*$)/u', '', $v);
         $n = (int) preg_replace('/\D+/', '', $v);
         return $neg ? -$n : $n;
     }
@@ -152,7 +158,10 @@ class TNAR_DB {
     public static function client_by_token($token) {
         global $wpdb;
         if (!preg_match('/^[A-Za-z0-9]{12,40}$/', (string) $token)) return null;
-        return $wpdb->get_row($wpdb->prepare("SELECT * FROM " . self::t('clients') . " WHERE token = %s AND active = 1", $token), ARRAY_A);
+        // MySQL so sánh không phân biệt hoa/thường (collation *_ci) → so lại chính xác trong PHP (chạy được cả SQLite)
+        $row = $wpdb->get_row($wpdb->prepare("SELECT * FROM " . self::t('clients') . " WHERE token = %s AND active = 1", $token), ARRAY_A);
+        if (!$row || !hash_equals((string) $row['token'], (string) $token)) return null;
+        return $row;
     }
 
     public static function accounts($client_id = null) {
@@ -237,7 +246,7 @@ class TNAR_DB {
                 'day'           => $r['day'],
                 'campaign_id'   => $cid,
                 'campaign_name' => mb_substr((string) $r['campaign_name'], 0, 255),
-                'spend'         => round((float) $r['spend'], 2),
+                'spend'         => round((float) $r['spend']), // số nguyên VNĐ (khớp sổ cái & khoảng ngày)
                 'impressions'   => (int) $r['impressions'],
                 'clicks'        => (int) $r['clicks'],
                 'client_id'     => (int) ($owner[$cid] ?? 0),
@@ -267,7 +276,11 @@ class TNAR_DB {
         return array_values(array_unique($parts));
     }
 
-    /** Chuẩn hoá ô "Mã khách": "kiaqb, KIA-QB" -> ['KIAQB','KIA','QB']… nên chỉ nhận mã liền chữ/số */
+    /**
+     * Chuẩn hoá ô "Mã khách": tách theo dấu phẩy/chấm phẩy/khoảng trắng, bỏ dấu, viết hoa, bỏ ký tự không phải chữ/số.
+     * VD "kiaqb, KIA-QB" -> ['KIAQB'] (KIA-QB thành KIAQB). Khi lưu, TNAR_Service::save_client từ chối mã có ký tự lạ
+     * vì tên chiến dịch "KIA-QB | …" bị tách thành KIA, QB nên không khớp mã KIAQB.
+     */
     public static function parse_codes($v) {
         $out = array();
         foreach (preg_split('/[,;\s]+/', (string) $v) as $c) {
@@ -284,12 +297,17 @@ class TNAR_DB {
     private static function ctx($reset = false) {
         global $wpdb;
         if (self::$ctx !== null && !$reset) return self::$ctx;
-        $codes = array();
-        foreach ($wpdb->get_results("SELECT id, codes FROM " . self::t('clients'), ARRAY_A) ?: array() as $c) {
+        // Khách tạm tắt: bỏ qua mã + TK riêng → chiến dịch thành "chưa gán" (hiện cảnh báo) thay vì biến mất. Gán tay vẫn giữ.
+        $codes = array(); $active = array();
+        foreach ($wpdb->get_results("SELECT id, codes, active FROM " . self::t('clients'), ARRAY_A) ?: array() as $c) {
+            if (!(int) $c['active']) continue;
+            $active[(int) $c['id']] = true;
             foreach (self::parse_codes($c['codes']) as $code) $codes[$code][] = (int) $c['id'];
         }
         $acc = array();
-        foreach (self::accounts() as $a) $acc[$a['platform'] . ':' . $a['account_id']] = (int) $a['client_id'];
+        foreach (self::accounts() as $a) {
+            if (isset($active[(int) $a['client_id']])) $acc[$a['platform'] . ':' . $a['account_id']] = (int) $a['client_id'];
+        }
         return self::$ctx = array('codes' => $codes, 'acc' => $acc);
     }
 
@@ -410,8 +428,15 @@ class TNAR_DB {
     public static function range_summary($client, $from, $to) {
         $sd = TNAR_Calc::start_date($client);
         $sf = max($from, $sd);
-        $c = $sf > $to ? TNAR_Calc::range_charge($client, array(), array(), tnar_settings())
-                       : TNAR_Calc::range_charge($client, self::spend_by_month_between($client['id'], $sf, $to), self::spend_by_month($client['id'], $sd), tnar_settings());
+        if ($sf > $to) {
+            $c = TNAR_Calc::range_charge($client, array(), array(), tnar_settings());
+        } else {
+            // Chi phí luỹ kế từ đầu tháng của $sf (không trước ngày bắt đầu) tới ngày trước $sf → phí/VAT luỹ kế
+            $before = array();
+            $m0 = max(substr($sf, 0, 7) . '-01', $sd);
+            if ($m0 < $sf) $before[substr($sf, 0, 7)] = self::spend_between($client['id'], $m0, date('Y-m-d', strtotime($sf . ' -1 day')));
+            $c = TNAR_Calc::range_charge($client, self::spend_by_month_between($client['id'], $sf, $to), self::spend_by_month($client['id'], $sd), tnar_settings(), $before);
+        }
         // tiền nạp: tính từ đầu tháng bắt đầu (nạp cọc trước ngày chạy vẫn được cộng)
         $c['paid'] = (int) round(self::paid_between($client['id'], max($from, $client['start_month'] . '-01'), $to));
         $fb = 0; $gg = 0;
@@ -445,9 +470,10 @@ class TNAR_DB {
 
     /* ---------- Tiền khách chuyển ---------- */
 
-    public static function paid_by_month($client_id) {
+    /** Tiền chuyển theo tháng; $upto (YYYY-MM-DD): chỉ tính khoản có ngày <= $upto */
+    public static function paid_by_month($client_id, $upto = '9999-12-31') {
         global $wpdb;
-        $rows = $wpdb->get_results($wpdb->prepare("SELECT DATE_FORMAT(pay_date, '%%Y-%%m') AS mo, SUM(amount) AS amt FROM " . self::t('payments') . " WHERE client_id = %d GROUP BY mo", $client_id), ARRAY_A) ?: array();
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT DATE_FORMAT(pay_date, '%%Y-%%m') AS mo, SUM(amount) AS amt FROM " . self::t('payments') . " WHERE client_id = %d AND pay_date <= %s GROUP BY mo", $client_id, $upto), ARRAY_A) ?: array();
         $out = array();
         foreach ($rows as $r) $out[$r['mo']] = (float) $r['amt'];
         return $out;
@@ -472,19 +498,20 @@ class TNAR_DB {
         $now_mo = current_time('Y-m');
         $upto = $client['start_month'] > $now_mo ? $client['start_month'] : $now_mo;
         $sd = TNAR_Calc::start_date($client);
-        $ledger = TNAR_Calc::ledger($client, self::spend_by_month($client['id'], $sd), self::paid_by_month($client['id']), $s, $upto);
+        $today = current_time('Y-m-d');
+        // Số dư tới hôm nay: không cộng khoản tiền đề ngày tương lai
+        $ledger = TNAR_Calc::ledger($client, self::spend_by_month($client['id'], $sd), self::paid_by_month($client['id'], $today), $s, $upto);
         $cur = $ledger[$now_mo] ?? end($ledger);
 
         // Trung bình chi tiêu 7 ngày gần nhất (không tính hôm nay vì số hôm nay chưa đủ ngày)
-        $today = current_time('Y-m-d');
         $to    = date('Y-m-d', strtotime($today . ' -1 day'));
         $from  = date('Y-m-d', strtotime($today . ' -7 day'));
         $from  = max($from, $sd);
         $days  = max(1, (int) round((strtotime($to) - strtotime($from)) / 86400) + 1);
         $avg   = $from <= $to ? self::spend_between($client['id'], $from, $to) / min(7, $days) : 0;
         if ($avg <= 0) {
-            // khách mới chạy hôm nay: dùng số của hôm nay
-            $avg = self::spend_between($client['id'], $today, $today);
+            // khách mới chạy hôm nay: dùng số của hôm nay (chỉ khi hôm nay đã tới ngày bắt đầu tính)
+            $avg = $today >= $sd ? self::spend_between($client['id'], $today, $today) : 0;
         }
         $rate = TNAR_Calc::fee_rate($cur ? $cur['spend'] : 0, $client, $s);
         $burn = TNAR_Calc::daily_burn($avg, $client, $rate, $s);

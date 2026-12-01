@@ -57,9 +57,12 @@ class TNAR_Report {
         $rs  = TNAR_DB::range_summary($client, $from, $to);
         $is_current = ($mo === $sum['month']);
 
-        $daily = TNAR_DB::daily($client['id'], $from, $to);
-        $camps = TNAR_DB::campaigns($client['id'], $from, $to);
-        $pays  = TNAR_DB::payments($client['id'], $from, $to, 1000);
+        // Cắt theo ngày bắt đầu tính (khớp range_summary): chi phí trước ngày này không hiện
+        $sf    = max($from, TNAR_Calc::start_date($client));
+        $daily = $sf > $to ? array() : TNAR_DB::daily($client['id'], $sf, $to);
+        $camps = $sf > $to ? array() : TNAR_DB::campaigns($client['id'], $sf, $to);
+        $pf    = max($from, $client['start_month'] . '-01'); // tiền nạp trong tháng bắt đầu vẫn tính
+        $pays  = $pf > $to ? array() : TNAR_DB::payments($client['id'], $pf, $to, 1000);
 
         // Dữ liệu biểu đồ: theo ngày nếu ≤ 92 ngày, theo tháng nếu dài hơn
         $last = min($to, $today);
@@ -130,7 +133,7 @@ th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}th
   <div class="card big"><div class="k">Số dư hiện tại</div><div class="v <?php echo $sum['balance'] < 0 ? 'neg' : ''; ?>"><?php echo esc_html(self::money($sum['balance'])); ?></div></div>
   <div class="card"><div class="k">Ước tính còn chạy được</div><div class="v <?php echo ($sum['days_left'] !== null && $sum['days_left'] < (float) $client['alert_days']) ? 'neg' : ''; ?>"><?php echo $sum['days_left'] === null ? '—' : esc_html(number_format(max(0, $sum['days_left']), 1, ',', '.') . ' ngày'); ?></div></div>
 </div>
-<?php if ($client['fee_type'] !== 'fixed' && empty((float) $client['fee_percent']) && $to >= substr($today, 0, 7) . '-01') : ?>
+<?php if ($client['fee_type'] !== 'fixed' && ($client['fee_percent'] === null || $client['fee_percent'] === '') && $to >= substr($today, 0, 7) . '-01') : ?>
 <p class="note">* Mức phí dịch vụ tháng này tạm tính theo chi phí đã chạy (<?php echo esc_html((float) $s['fee_low']); ?>% nếu dưới <?php echo esc_html(self::money($s['tier_threshold'])); ?>, <?php echo esc_html((float) $s['fee_high']); ?>% nếu từ mức này trở lên) và được chốt vào cuối tháng.</p>
 <?php endif; ?>
 
@@ -142,7 +145,7 @@ th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}th
 <tr><td>Chi phí Facebook</td><td><?php echo esc_html(self::money($rs['fb'])); ?></td></tr>
 <tr><td>Chi phí Google</td><td><?php echo esc_html(self::money($rs['gg'])); ?></td></tr>
 <tr><td><?php echo esc_html($fee_label); ?></td><td><?php echo esc_html(self::money($row['fee'])); ?></td></tr>
-<tr><td>VAT <?php echo esc_html((float) $s['vat_rate']); ?>% (trên chi phí + phí dịch vụ)</td><td><?php echo esc_html(self::money($row['vat'])); ?></td></tr>
+<tr><td>VAT <?php echo esc_html((float) $s['vat_rate']); ?>% (trên chi phí quảng cáo)</td><td><?php echo esc_html(self::money($row['vat'])); ?></td></tr>
 <tr><td>(−) Tổng phải thu</td><td><?php echo esc_html(self::money($row['total'])); ?></td></tr>
 <tr class="total"><td><?php echo $is_current ? 'Số dư hiện tại' : 'Số dư cuối tháng (chuyển sang tháng sau)'; ?></td><td class="<?php echo $row['closing'] < 0 ? 'neg' : ''; ?>"><?php echo esc_html(self::money($row['closing'])); ?></td></tr>
 </table></div>
@@ -152,7 +155,7 @@ th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}th
 <tr><td>Chi phí Facebook</td><td><?php echo esc_html(self::money($rs['fb'])); ?></td></tr>
 <tr><td>Chi phí Google</td><td><?php echo esc_html(self::money($rs['gg'])); ?></td></tr>
 <tr><td><?php echo esc_html($fee_label); ?></td><td><?php echo esc_html(self::money($rs['fee'])); ?></td></tr>
-<tr><td>VAT <?php echo esc_html((float) $s['vat_rate']); ?>% (trên chi phí + phí dịch vụ)</td><td><?php echo esc_html(self::money($rs['vat'])); ?></td></tr>
+<tr><td>VAT <?php echo esc_html((float) $s['vat_rate']); ?>% (trên chi phí quảng cáo)</td><td><?php echo esc_html(self::money($rs['vat'])); ?></td></tr>
 <tr class="total"><td>Tổng phải thu trong khoảng</td><td><?php echo esc_html(self::money($rs['total'])); ?></td></tr>
 <tr><td>Khách đã chuyển trong khoảng</td><td><?php echo esc_html(self::money($rs['paid'])); ?></td></tr>
 </table>

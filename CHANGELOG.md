@@ -1,5 +1,9 @@
 # Lịch sử phiên bản
 
+## 1.3.4
+- VAT 10% chỉ tính trên chi phí quảng cáo (FB + Google), không tính trên phí dịch vụ.
+- Sửa 13 lỗi do bot kiểm tra phát hiện: cảnh báo sai với khách bắt đầu ở tương lai; báo cáo khách lệch số khi chọn khoảng trước ngày bắt đầu; làm tròn chi phí về số nguyên để bậc phí khớp giữa các trang; cộng dồn khoảng ngày khớp cả tháng; không gửi 2 email/ngày; không cộng tiền nạp ngày tương lai; báo lỗi mã khách có ký tự đặc biệt; cho phép phí 0%; đọc số tiền có phần thập phân; khách tạm tắt không 'nuốt' chiến dịch; từ chối ngày không tồn tại; so khớp link báo cáo phân biệt hoa thường.
+
 ## 1.3.3
 - Tổng quan: tách cột Chi phí FB và Chi phí Google.
 - Báo cáo khách: bảng tính tách dòng Chi phí Facebook / Chi phí Google.
