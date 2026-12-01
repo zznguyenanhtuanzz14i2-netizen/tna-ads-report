@@ -1,5 +1,8 @@
 # Lịch sử phiên bản
 
+## 1.3.1
+- Bản đầu tiên phát hành qua tự động cập nhật từ GitHub (không thay đổi tính năng).
+
 ## 1.3.0
 - Chọn khoảng ngày trên Tổng quan và trang báo cáo của khách: Hôm nay, Hôm qua, 7/30 ngày qua, Tháng này, Tháng trước, từ ngày → đến ngày, từ tháng → đến tháng.
 - Phí cố định trong khoảng lẻ: cộng trọn phí của mỗi tháng có chi tiêu trong khoảng; phí % xét bậc theo cả tháng.
