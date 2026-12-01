@@ -13,7 +13,11 @@ class TNAR_Service {
         global $wpdb;
         $id = (int) ($p['id'] ?? 0);
         if ($id && !TNAR_DB::client($id)) return array('ok' => false, 'msg' => 'Không tìm thấy khách', 'id' => 0);
-        $start = preg_match('/^\d{4}-\d{2}$/', $p['start_month'] ?? '') ? $p['start_month'] : current_time('Y-m');
+        $sdate = $p['start_date'] ?? '';
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $sdate) || !strtotime($sdate)) {
+            $sdate = preg_match('/^\d{4}-\d{2}$/', $p['start_month'] ?? '') ? $p['start_month'] . '-01' : current_time('Y-m-d');
+        }
+        $start = substr($sdate, 0, 7);
         $fee_type = (($p['fee_type'] ?? '') === 'fixed') ? 'fixed' : 'percent';
         $fee_pct = trim((string) ($p['fee_percent'] ?? ''));
         $codes = TNAR_DB::parse_codes($p['codes'] ?? '');
@@ -26,6 +30,7 @@ class TNAR_Service {
             'fee_fixed'       => max(0, TNAR_DB::parse_money($p['fee_fixed'] ?? 0)),
             'opening_balance' => TNAR_DB::parse_money($p['opening_balance'] ?? 0),
             'start_month'     => $start,
+            'start_date'      => $sdate,
             'alert_days'      => max(0, (float) str_replace(',', '.', (string) ($p['alert_days'] ?? 3))),
             'alert_client'    => empty($p['alert_client']) ? 0 : 1,
             'active'          => empty($p['active']) ? 0 : 1,
@@ -98,7 +103,7 @@ class TNAR_Service {
         // Có tiền mới → cho phép cảnh báo lại nếu vẫn chưa đủ
         if ($amount > 0) $wpdb->update(TNAR_DB::t('clients'), array('last_alert' => null), array('id' => $cid));
         $msg = sprintf('Đã thêm %s đ cho %s.', self::money($amount), $c['name']);
-        if (substr($date, 0, 7) < $c['start_month']) $msg .= ' LƯU Ý: ngày chuyển trước tháng bắt đầu tính (' . $c['start_month'] . ') nên sẽ không được cộng vào số dư.';
+        if (substr($date, 0, 7) < $c['start_month']) $msg .= ' LƯU Ý: ngày chuyển trước tháng bắt đầu tính của khách (' . date('d/m/Y', strtotime(TNAR_Calc::start_date($c))) . ') nên chưa được cộng vào số dư. Muốn tính, hãy sửa "Ngày bắt đầu tính" của khách.';
         return array('ok' => true, 'msg' => $msg, 'client_id' => $cid);
     }
 

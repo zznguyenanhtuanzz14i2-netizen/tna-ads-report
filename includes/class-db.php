@@ -24,6 +24,7 @@ class TNAR_DB {
             fee_fixed bigint(20) NOT NULL DEFAULT 0,
             opening_balance bigint(20) NOT NULL DEFAULT 0,
             start_month char(7) NOT NULL,
+            start_date date NULL,
             alert_days decimal(5,1) NOT NULL DEFAULT 3.0,
             alert_client tinyint(1) NOT NULL DEFAULT 1,
             token varchar(40) NOT NULL,
@@ -101,6 +102,10 @@ class TNAR_DB {
         $prev = get_option('tnar_db_version');
         update_option('tnar_db_version', TNAR_VERSION);
 
+        if ($prev && version_compare($prev, '1.3.2', '<')) {
+            global $wpdb;
+            $wpdb->query("UPDATE " . self::t('clients') . " SET start_date = CONCAT(start_month, '-01') WHERE start_date IS NULL");
+        }
         // Nâng cấp từ bản < 1.2: dựng danh bạ chiến dịch từ dữ liệu chi tiêu cũ rồi gán lại
         if ($prev && version_compare($prev, '1.2.0', '<')) {
             global $wpdb;
@@ -379,9 +384,9 @@ class TNAR_DB {
         return $map;
     }
 
-    public static function spend_by_month($client_id) {
+    public static function spend_by_month($client_id, $since = '1970-01-01') {
         global $wpdb;
-        $rows = $wpdb->get_results($wpdb->prepare("SELECT DATE_FORMAT(s.day, '%%Y-%%m') AS mo, SUM(s.spend) AS spend FROM " . self::t('spend') . " s WHERE s.client_id = %d GROUP BY mo", $client_id), ARRAY_A) ?: array();
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT DATE_FORMAT(s.day, '%%Y-%%m') AS mo, SUM(s.spend) AS spend FROM " . self::t('spend') . " s WHERE s.client_id = %d AND s.day >= %s GROUP BY mo", $client_id, $since), ARRAY_A) ?: array();
         $out = array();
         foreach ($rows as $r) $out[$r['mo']] = (float) $r['spend'];
         return $out;
@@ -403,10 +408,14 @@ class TNAR_DB {
 
     /** Tiền của khách trong khoảng ngày + chi phí từng nền tảng */
     public static function range_summary($client, $from, $to) {
-        $c = TNAR_Calc::range_charge($client, self::spend_by_month_between($client['id'], $from, $to), self::spend_by_month($client['id']), tnar_settings());
+        $sd = TNAR_Calc::start_date($client);
+        $sf = max($from, $sd);
+        $c = $sf > $to ? TNAR_Calc::range_charge($client, array(), array(), tnar_settings())
+                       : TNAR_Calc::range_charge($client, self::spend_by_month_between($client['id'], $sf, $to), self::spend_by_month($client['id'], $sd), tnar_settings());
+        // tiền nạp: tính từ đầu tháng bắt đầu (nạp cọc trước ngày chạy vẫn được cộng)
         $c['paid'] = (int) round(self::paid_between($client['id'], max($from, $client['start_month'] . '-01'), $to));
         $fb = 0; $gg = 0;
-        foreach (self::daily($client['id'], max($from, $client['start_month'] . '-01'), $to) as $r) { if ($r['platform'] === 'meta') $fb += $r['spend']; else $gg += $r['spend']; }
+        foreach (($sf > $to ? array() : self::daily($client['id'], $sf, $to)) as $r) { if ($r['platform'] === 'meta') $fb += $r['spend']; else $gg += $r['spend']; }
         $c['fb'] = $fb; $c['gg'] = $gg;
         return $c;
     }
@@ -458,14 +467,17 @@ class TNAR_DB {
         $s = tnar_settings();
         $now_mo = current_time('Y-m');
         $upto = $client['start_month'] > $now_mo ? $client['start_month'] : $now_mo;
-        $ledger = TNAR_Calc::ledger($client, self::spend_by_month($client['id']), self::paid_by_month($client['id']), $s, $upto);
+        $sd = TNAR_Calc::start_date($client);
+        $ledger = TNAR_Calc::ledger($client, self::spend_by_month($client['id'], $sd), self::paid_by_month($client['id']), $s, $upto);
         $cur = $ledger[$now_mo] ?? end($ledger);
 
         // Trung bình chi tiêu 7 ngày gần nhất (không tính hôm nay vì số hôm nay chưa đủ ngày)
         $today = current_time('Y-m-d');
         $to    = date('Y-m-d', strtotime($today . ' -1 day'));
         $from  = date('Y-m-d', strtotime($today . ' -7 day'));
-        $avg   = self::spend_between($client['id'], $from, $to) / 7;
+        $from  = max($from, $sd);
+        $days  = max(1, (int) round((strtotime($to) - strtotime($from)) / 86400) + 1);
+        $avg   = $from <= $to ? self::spend_between($client['id'], $from, $to) / min(7, $days) : 0;
         if ($avg <= 0) {
             // khách mới chạy hôm nay: dùng số của hôm nay
             $avg = self::spend_between($client['id'], $today, $today);

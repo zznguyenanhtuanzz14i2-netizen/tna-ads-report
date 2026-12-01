@@ -22,12 +22,25 @@ class TNAR_Calc {
         return ($month_spend >= (float) $s['tier_threshold']) ? (float) $s['fee_high'] : (float) $s['fee_low'];
     }
 
+    /** Ngày bắt đầu tính của khách (YYYY-MM-DD) */
+    public static function start_date($client) {
+        $d = $client['start_date'] ?? '';
+        if (is_string($d) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $d)) return $d;
+        return $client['start_month'] . '-01';
+    }
+
+    /** Tháng $mo có phải tháng lẻ đầu tiên (bắt đầu sau ngày 01) → không tính phí cố định */
+    public static function skip_fixed_fee($client, $mo) {
+        $sd = self::start_date($client);
+        return substr($sd, 0, 7) === $mo && substr($sd, 8, 2) !== '01';
+    }
+
     /** Tính tiền của 1 tháng từ chi phí */
-    public static function month_charge($spend, $client, $s) {
+    public static function month_charge($spend, $client, $s, $mo = null) {
         $spend = (int) round((float) $spend);
         $rate  = 0.0;
         if (($client['fee_type'] ?? 'percent') === 'fixed') {
-            $fee = $spend > 0 ? (int) round((float) $client['fee_fixed']) : 0;
+            $fee = ($spend > 0 && !($mo && self::skip_fixed_fee($client, $mo))) ? (int) round((float) $client['fee_fixed']) : 0;
         } else {
             $rate = self::fee_rate($spend, $client, $s);
             $fee  = (int) round($spend * $rate / 100);
@@ -75,7 +88,7 @@ class TNAR_Calc {
         $rows = array();
         $balance = (int) round((float) ($client['opening_balance'] ?? 0));
         foreach (self::months_between($start, $upto) as $mo) {
-            $c = self::month_charge($spend_by_month[$mo] ?? 0, $client, $s);
+            $c = self::month_charge($spend_by_month[$mo] ?? 0, $client, $s, $mo);
             $paid = (int) round((float) ($paid_by_month[$mo] ?? 0));
             $c['opening'] = $balance;
             $c['paid']    = $paid;
@@ -101,7 +114,7 @@ class TNAR_Calc {
             $sp = (float) $sp;
             $spend += $sp;
             if (($client['fee_type'] ?? 'percent') === 'fixed') {
-                if ($sp > 0) $fee += (float) $client['fee_fixed'];
+                if ($sp > 0 && !self::skip_fixed_fee($client, $mo)) $fee += (float) $client['fee_fixed'];
             } else {
                 $rate = self::fee_rate((float) ($full_by_month[$mo] ?? $sp), $client, $s);
                 $rates[] = $rate;

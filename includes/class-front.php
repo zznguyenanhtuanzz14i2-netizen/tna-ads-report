@@ -320,7 +320,7 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
         }
         echo '<h1>Khách hàng <a class="btn sm" href="' . esc_url(self::url(array('tab' => 'clients', 'edit' => 'new'))) . '">+ Thêm khách</a></h1>';
         $seen = TNAR_DB::seen_all();
-        echo '<div class="card" style="padding:0;overflow-x:auto"><table><thead><tr><th>Tên</th><th>Mã</th><th>TK riêng</th><th>Phí dịch vụ</th><th>Bắt đầu</th><th>Email</th><th>Trạng thái</th><th></th></tr></thead><tbody>';
+        echo '<div class="card" style="padding:0;overflow-x:auto"><table><thead><tr><th>Tên</th><th>Mã</th><th>TK riêng</th><th>Phí dịch vụ</th><th>Bắt đầu tính</th><th>Email</th><th>Trạng thái</th><th></th></tr></thead><tbody>';
         $clients = TNAR_DB::clients();
         if (!$clients) echo '<tr><td colspan="8" class="muted">Chưa có khách.</td></tr>';
         foreach ($clients as $c) {
@@ -338,7 +338,7 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
 
     private static function client_form($c) {
         $is_new = !$c;
-        if ($is_new) $c = array('id' => 0, 'name' => '', 'codes' => '', 'emails' => '', 'fee_type' => 'percent', 'fee_percent' => '', 'fee_fixed' => 0, 'opening_balance' => 0, 'start_month' => current_time('Y-m'), 'alert_days' => 3, 'alert_client' => 1, 'active' => 1, 'token' => '');
+        if ($is_new) $c = array('id' => 0, 'name' => '', 'codes' => '', 'emails' => '', 'fee_type' => 'percent', 'fee_percent' => '', 'fee_fixed' => 0, 'opening_balance' => 0, 'start_month' => current_time('Y-m'), 'start_date' => current_time('Y-m-d'), 'alert_days' => 3, 'alert_client' => 1, 'active' => 1, 'token' => '');
         $s = tnar_settings();
         echo '<h1><a href="' . esc_url(self::url(array('tab' => 'clients'))) . '" class="muted" style="font-weight:400">Khách hàng /</a> ' . ($is_new ? 'Thêm khách' : self::e($c['name'])) . '</h1>';
         echo '<div class="card"><form method="post" action="' . esc_url(self::url()) . '">' . self::hidden('save_client', array('id' => (int) $c['id'])) . '<div class="form">';
@@ -363,7 +363,7 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
         echo '<div class="hint">Để trống = theo bậc (chi phí tháng dưới ' . self::money($s['tier_threshold']) . ' đ: ' . (float) $s['fee_low'] . '%, từ mức này trở lên: ' . (float) $s['fee_high'] . '%).</div>';
         echo '<div class="row" style="margin-top:10px"><label><input type="radio" name="fee_type" value="fixed" ' . checked($c['fee_type'], 'fixed', false) . '> Cố định</label><input type="text" name="fee_fixed" class="w-m" value="' . esc_attr($c['fee_fixed'] ? self::money($c['fee_fixed']) : '') . '"> đ/tháng</div>';
         echo '<div class="hint">Phí cố định chỉ tính ở tháng có phát sinh chi tiêu.</div></div>';
-        echo '<label>Tháng bắt đầu tính</label><div><input type="month" name="start_month" value="' . esc_attr($c['start_month']) . '"></div>';
+        echo '<label>Ngày bắt đầu tính</label><div><input type="date" name="start_date" value="' . esc_attr(TNAR_Calc::start_date($c)) . '"><div class="hint">Chi phí từ ngày này trở đi mới được tính. Tiền khách nạp trong tháng này (kể cả trước ngày bắt đầu) vẫn được cộng. Bắt đầu sau ngày 01 thì tháng lẻ đầu tiên <b>không tính phí cố định</b>.</div></div>';
         echo '<label>Số dư đầu kỳ</label><div><input type="text" name="opening_balance" class="w-m" value="' . esc_attr(self::money($c['opening_balance'])) . '"> đ<div class="hint">Số dư khách còn trước tháng bắt đầu (âm = khách đang nợ, VD -2.000.000).</div></div>';
         echo '<label>Cảnh báo khi còn chạy dưới</label><div class="row"><input type="number" step="0.5" min="0" name="alert_days" class="w-s" value="' . esc_attr((float) $c['alert_days']) . '"> ngày <label><input type="checkbox" name="alert_client" value="1" ' . checked($c['alert_client'], 1, false) . '> Gửi cả cho khách</label></div>';
         echo '<label>Trạng thái</label><div><label><input type="checkbox" name="active" value="1" ' . checked($c['active'], 1, false) . '> Đang chạy</label><div class="hint">Bỏ chọn = tắt link báo cáo, ngừng đồng bộ và cảnh báo.</div></div>';
