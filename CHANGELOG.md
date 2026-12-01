@@ -1,5 +1,8 @@
 # Lịch sử phiên bản
 
+## 1.2.1
+- Tự đặt lại lịch đồng bộ mỗi giờ nếu bị mất (xảy ra khi cập nhật bằng cách tải đè plugin).
+
 ## 1.2.0
 - Facebook tự quét mọi tài khoản quảng cáo trong BM (không cần nhập ID).
 - Gán chi phí theo từng chiến dịch: Mã khách trong tên chiến dịch, TK riêng, hoặc gán tay; hỗ trợ tài khoản dùng chung nhiều khách.

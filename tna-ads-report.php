@@ -2,7 +2,7 @@
 /**
  * Plugin Name: TNA Ads Report – Báo cáo chi phí quảng cáo
  * Description: Báo cáo chi phí Facebook Ads + Google Ads cho từng khách: chi phí, phí dịch vụ, VAT, tiền khách chuyển, số dư chốt theo tháng, cảnh báo sắp hết ngân sách qua email.
- * Version: 1.2.0
+ * Version: 1.2.1
  * Author: Tuấn Nguyễn Ads
  * Text Domain: tna-ads-report
  * Requires PHP: 7.4
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('TNAR_VERSION', '1.2.0');
+define('TNAR_VERSION', '1.2.1');
 define('TNAR_FILE', __FILE__);
 define('TNAR_DIR', plugin_dir_path(__FILE__));
 define('TNAR_URL', plugin_dir_url(__FILE__));
@@ -87,6 +87,10 @@ add_action('tnar_hourly', function () {
 
 // Cập nhật plugin bằng cách tải đè không chạy hook kích hoạt → tự làm mới đường dẫn khi đổi phiên bản
 add_action('init', function () {
+    // Tải đè plugin không chạy hook kích hoạt → tự đặt lại lịch chạy mỗi giờ nếu thiếu
+    if (!wp_next_scheduled('tnar_hourly')) {
+        wp_schedule_event(time() + 120, 'hourly', 'tnar_hourly');
+    }
     if (get_option('tnar_rewrite_ver') !== TNAR_VERSION) {
         flush_rewrite_rules();
         update_option('tnar_rewrite_ver', TNAR_VERSION);
