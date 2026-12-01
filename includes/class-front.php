@@ -71,6 +71,9 @@ class TNAR_Front {
         return $f;
     }
 
+    /** Khoá tạm lưu sao kê đang xem trước (theo phiên đăng nhập) */
+    private static function paste_k() { return 'tnar_paste_' . substr(md5(self::$sess), 0, 20); }
+
     private static function go($args = array()) {
         wp_safe_redirect(self::url($args));
         exit;
@@ -159,6 +162,33 @@ class TNAR_Front {
             case 'owners':         $r = TNAR_Service::set_account_owners($p['owner'] ?? array()); $back = array('tab' => 'campaigns'); break;
             case 'check_update':   $r = TNAR_Service::check_update(); $back = array('tab' => 'settings'); break;
             case 'new_secret':     $r = TNAR_Service::new_secret(); $back = array('tab' => 'settings'); break;
+            case 'new_sepay_key':  $r = TNAR_Service::new_sepay_key(); $back = array('tab' => 'settings'); break;
+            case 'sepay_assign':
+                $cid = (int) ($p['client_id'] ?? 0);
+                $r = $cid ? TNAR_Service::sepay_record((int) ($p['tx'] ?? 0), $cid) : array('ok' => false, 'msg' => 'Chọn khách để ghi giao dịch.');
+                $back = array('tab' => 'payments');
+                break;
+            case 'sepay_ignore':   $r = TNAR_Service::sepay_ignore((int) ($p['tx'] ?? 0)); $back = array('tab' => 'payments'); break;
+            case 'sepay_restore':  $r = TNAR_Service::sepay_restore((int) ($p['tx'] ?? 0)); $back = array('tab' => 'payments'); break;
+            case 'paste_preview':
+                $text = mb_strcut((string) ($p['statement'] ?? ''), 0, 200000, 'UTF-8'); // tối đa ~200 KB (vài nghìn dòng)
+                $n = count(TNAR_Calc::parse_statement($text, $amb));
+                if ($n) set_transient(self::paste_k(), $text, 3600);
+                $amb_msg = $amb ? "\nBỏ qua $amb dòng không xác định được cột Ghi có (ô trống bị mất khi copy). Hãy copy từ file Excel sao kê (giữ ô trống) để đọc đủ." : '';
+                $r = $n ? array('ok' => true, 'warn' => (bool) $amb, 'msg' => "Đọc được $n giao dịch tiền vào. Kiểm tra bảng xem trước rồi bấm \"Ghi các dòng đã chọn\"." . $amb_msg)
+                        : array('ok' => false, 'msg' => 'Không đọc được giao dịch tiền vào nào. Mỗi dòng cần có ngày (VD 01/12/2026) và số tiền dương (VD +3.500.000).' . $amb_msg);
+                $back = array('tab' => 'payments');
+                break;
+            case 'paste_save':
+                $text = (string) get_transient(self::paste_k());
+                if ($text === '') { $r = array('ok' => false, 'msg' => 'Bảng xem trước đã hết hạn, vui lòng dán lại sao kê.'); $back = array('tab' => 'payments'); break; }
+                $pick = array();
+                foreach ((array) ($p['sel'] ?? array()) as $i => $v) $pick[(int) $i] = (int) ($p['cl'][$i] ?? 0);
+                $r = TNAR_Service::paste_save(TNAR_Calc::parse_statement($text), $pick);
+                if ($r['saved'] || !$pick) delete_transient(self::paste_k());
+                $back = array('tab' => 'payments');
+                break;
+            case 'paste_cancel':   delete_transient(self::paste_k()); $r = array('ok' => true, 'msg' => 'Đã huỷ bảng xem trước.'); $back = array('tab' => 'payments'); break;
             case 'save_settings':  $r = TNAR_Service::save_settings($p); $back = array('tab' => 'settings'); break;
             case 'change_pass':
                 $back = array('tab' => 'settings');
@@ -188,6 +218,13 @@ class TNAR_Front {
     private static function money($v) { return number_format((float) $v, 0, ',', '.'); }
     private static function e($v) { return esc_html((string) $v); }
 
+    /** JS copy dùng chung (navigator.clipboard, dự phòng execCommand) – in 1 lần ở cuối trang */
+    private static function copy_js() {
+        return '<script>function tnarCopy(t,b){var done=function(){var o=b.getAttribute("data-label")||b.textContent;b.setAttribute("data-label",o);b.textContent="Đã copy";setTimeout(function(){b.textContent=o},1800)};'
+            . 'var fb=function(){var a=document.createElement("textarea");a.value=t;a.setAttribute("readonly","");a.style.position="fixed";a.style.opacity="0";document.body.appendChild(a);a.select();var ok=false;try{ok=document.execCommand("copy")}catch(e){}document.body.removeChild(a);if(ok)done();else window.prompt("Sao chép:",t)};'
+            . 'if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(done,fb)}else fb();return false}</script>';
+    }
+
     private static function hidden($do, $extra = array()) {
         $h = '<input type="hidden" name="do" value="' . esc_attr($do) . '"><input type="hidden" name="_csrf" value="' . esc_attr(self::csrf()) . '">';
         foreach ($extra as $k => $v) $h .= '<input type="hidden" name="' . esc_attr($k) . '" value="' . esc_attr($v) . '">';
@@ -200,10 +237,10 @@ class TNAR_Front {
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,Segoe UI,Roboto,Arial,sans-serif}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 .top{background:#0f1830;color:#fff}.top .in{max-width:1400px;margin:0 auto;padding:0 20px;display:flex;align-items:center;gap:28px;height:56px}
-.brand{font-weight:700;font-size:16px;white-space:nowrap}.nav{display:flex;gap:4px;flex:1}.nav a{color:#c9d1e6;padding:8px 14px;border-radius:8px;font-weight:600}
+.brand{font-weight:700;font-size:16px;white-space:nowrap}.nav{display:flex;gap:4px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none}.nav::-webkit-scrollbar{display:none}.nav a{color:#c9d1e6;padding:8px 14px;border-radius:8px;font-weight:600;white-space:nowrap;flex:0 0 auto}
 .nav a:hover{background:#1c2846;text-decoration:none}.nav a.on{background:var(--accent);color:#fff}.top .out{color:#c9d1e6;font-size:13px}
 .wrap{max-width:1400px;margin:0 auto;padding:22px 20px 60px}h1{font-size:21px;margin:0 0 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-h2{font-size:16px;margin:0 0 12px}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px}
+h2{font-size:16px;margin:0 0 12px}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px;overflow-x:auto}
 table{width:100%;border-collapse:collapse}th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
 th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.02em;background:#fafbfd}
 .num{text-align:right;white-space:nowrap}tr.warn td{background:#fdf0ef}tr.tot td{font-weight:700;background:#fafbfd}
@@ -218,7 +255,10 @@ input:focus,select:focus{outline:2px solid #b9cdfd;border-color:var(--accent)}
 .msg.ok{background:#e9f7ee;border-color:#b6e3c4;color:#14532d}.msg.err{background:#fdecea;border-color:#f5c2bd;color:#8a1c12}.msg.warn{background:#fff6e0;border-color:#f3d48a;color:#6b4e00}
 .tag{display:inline-block;font-size:11px;font-weight:700;padding:2px 7px;border-radius:20px;color:#fff;margin-right:4px}.tag.meta{background:var(--fb)}.tag.google{background:var(--gg)}
 code,.code{font-family:ui-monospace,Menlo,Consolas,monospace;background:#f1f3f8;padding:2px 6px;border-radius:5px;font-size:13px;word-break:break-all}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:900px){.grid2,.form{grid-template-columns:1fr}.nav a{padding:8px}.top .in{gap:10px;overflow-x:auto}}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:900px){.grid2,.form{grid-template-columns:1fr}.nav a{padding:8px 10px}.top .in{gap:10px;padding:0 12px}.wrap{padding:16px 12px 48px}.brand{font-size:14px}.top .out{white-space:nowrap}}
+.stale{background:#d93025;color:#fff;border-radius:10px;padding:12px 16px;margin-bottom:16px}.stale b{color:#fff}.stale ul{margin:6px 0 0;padding-left:18px}.stale li{margin:4px 0}.stale .fix{display:block;opacity:.92;font-size:13px}
+.sepay{border:2px solid #f3d48a;background:#fffbf0}.sepay td{vertical-align:top}.sug{font-size:12px;color:#a35b00}.sug.dupw{color:#b3261e}tr.dup td{background:#fff4f2}
+.bank{display:grid;grid-template-columns:170px 1fr 1fr;gap:8px;max-width:760px}@media(max-width:700px){.bank{grid-template-columns:1fr}}
 pre{white-space:pre-wrap;margin:6px 0;background:#f7f8fb;padding:8px;border-radius:8px;font-size:12px}
 .inline{display:inline}.badge{background:var(--red);color:#fff;border-radius:20px;padding:0 7px;font-size:11px;margin-left:4px}
 .how{font-size:11px;padding:2px 7px;border-radius:20px;background:#eef1f7;color:#4b5468;white-space:nowrap}.how.code{background:#e7f0ff;color:#0b5cff}.how.account{background:#e9f7ee;color:#188038}.how.manual{background:#fff1e0;color:#a35b00}.how.none,.how.conflict{background:#fdecea;color:#d93025}
@@ -247,12 +287,20 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
         self::head($tabs[$tab] . ' – Quản lý báo cáo');
         echo '<div class="top"><div class="in"><div class="brand">📊 Báo cáo QC</div><nav class="nav">';
         list($un_n) = TNAR_DB::unassigned(current_time('Y-m') . '-01', current_time('Y-m-d'));
-        foreach ($tabs as $k => $label) echo '<a class="' . ($k === $tab ? 'on' : '') . '" href="' . esc_url(self::url(array('tab' => $k))) . '">' . self::e($label) . ($k === 'campaigns' && $un_n ? ' <span class="badge">' . (int) $un_n . '</span>' : '') . '</a>';
+        $pend = TNAR_DB::bank_tx_count('pending');
+        $badge = array('campaigns' => (int) $un_n, 'payments' => $pend);
+        foreach ($tabs as $k => $label) echo '<a class="' . ($k === $tab ? 'on' : '') . '" href="' . esc_url(self::url(array('tab' => $k))) . '">' . self::e($label) . (!empty($badge[$k]) ? ' <span class="badge" title="' . ($k === 'payments' ? 'Giao dịch SePay chờ duyệt' : 'Chiến dịch chưa gán') . '">' . (int) $badge[$k] . '</span>' : '') . '</a>';
         echo '</nav><a class="out" href="' . esc_url(self::url(array('do' => 'logout', '_csrf' => self::csrf()))) . '">Đăng xuất</a></div></div><div class="wrap">';
         $f = self::flash();
         if ($f) echo '<div class="msg ' . esc_attr($f['type']) . '">' . self::e($f['msg']) . '</div>';
+        $stale = TNAR_Alert::stale();
+        if ($stale) {
+            echo '<div class="stale"><b>Dữ liệu ngừng cập nhật – khách đang xem số cũ</b><ul>';
+            foreach ($stale as $x) echo '<li><b>' . self::e($x['src']) . ':</b> ' . self::e($x['msg']) . '<span class="fix">Cách khắc phục: ' . self::e($x['fix']) . '</span></li>';
+            echo '</ul></div>';
+        }
         call_user_func(array(__CLASS__, 'tab_' . $tab));
-        echo '</div></body></html>';
+        echo '</div>' . self::copy_js() . '</body></html>';
     }
 
     /* ---------- Tổng quan ---------- */
@@ -267,31 +315,36 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
         echo TNAR_Range::picker(self::url(), $rg, $hidden);
         list($un_n, $un_amt) = TNAR_DB::unassigned($rg['from'], $rg['to']);
         if ($un_n) echo '<div class="msg err"><b>' . (int) $un_n . ' chiến dịch chưa gán khách</b> – đã tiêu ' . self::money($un_amt) . ' đ trong khoảng đã chọn nhưng chưa tính cho ai. <a href="' . esc_url(self::url(array('tab' => 'campaigns', 'view' => 'un'))) . '">Gán ngay →</a></div>';
-        echo '<div class="card" style="padding:0;overflow-x:auto"><table><thead><tr><th>Khách</th><th class="num">Chi phí FB</th><th class="num">Chi phí Google</th><th class="num">Phí DV</th><th class="num">VAT</th><th class="num">Phải thu</th><th class="num">Đã chuyển</th><th class="num">Số dư hiện tại</th><th class="num">TB trừ/ngày</th><th class="num">Còn chạy</th><th>Link báo cáo</th></tr></thead><tbody>';
-        if (!$clients) echo '<tr><td colspan="11" class="muted">Chưa có khách. <a href="' . esc_url(self::url(array('tab' => 'clients', 'edit' => 'new'))) . '">Thêm khách đầu tiên</a></td></tr>';
-        $tot = array('fb' => 0, 'gg' => 0, 'fee' => 0, 'vat' => 0, 'total' => 0, 'paid' => 0, 'pos' => 0, 'neg' => 0);
-        $qs = array_intersect_key($_GET, array_flip(array('p', 'from', 'to', 'm1', 'm2')));
+        echo '<div class="card" style="padding:0;overflow-x:auto"><table><thead><tr><th>Khách</th><th class="num">Chi phí FB</th><th class="num">Chi phí Google</th><th class="num">Phí DV</th><th class="num">VAT</th><th class="num">Phải thu</th><th class="num">Đã chuyển</th><th class="num">Kết quả</th><th class="num">Giá/KQ</th><th class="num">Số dư hiện tại</th><th class="num">TB trừ/ngày</th><th class="num">Còn chạy</th><th>Link báo cáo</th></tr></thead><tbody>';
+        if (!$clients) echo '<tr><td colspan="13" class="muted">Chưa có khách. <a href="' . esc_url(self::url(array('tab' => 'clients', 'edit' => 'new'))) . '">Thêm khách đầu tiên</a></td></tr>';
+        $tot = array('fb' => 0, 'gg' => 0, 'fee' => 0, 'vat' => 0, 'total' => 0, 'paid' => 0, 'pos' => 0, 'neg' => 0, 'kq' => 0, 'spend' => 0);
+        $qs = array_filter(array_intersect_key($_GET, array_flip(array('p', 'from', 'to', 'm1', 'm2'))), 'is_string'); // ?from[]= → bỏ (tránh TypeError PHP 8)
         foreach ($clients as $c) {
             $sum = TNAR_DB::summary($c);
             $r = TNAR_DB::range_summary($c, $rg['from'], $rg['to']);
+            $sf = max($rg['from'], TNAR_Calc::start_date($c));
+            $kq = $sf > $rg['to'] ? 0 : TNAR_DB::results($c['id'], $sf, $rg['to'])['total'];
             $warn = $c['active'] && $sum['days_left'] !== null && $sum['days_left'] < (float) $c['alert_days'];
+            $remind = $c['active'] && ($sum['balance'] < 0 || $warn);
             if ($c['active']) {
                 foreach (array('fb', 'gg', 'fee', 'vat', 'total', 'paid') as $k) $tot[$k] += $r[$k];
+                $tot['kq'] += $kq; $tot['spend'] += $r['spend'];
                 if ($sum['balance'] >= 0) $tot['pos'] += $sum['balance']; else $tot['neg'] += $sum['balance'];
             }
             $link = TNAR_Report::url($c);
             $link_rg = $qs ? add_query_arg(array_map('rawurlencode', array_map('wp_unslash', $qs)), $link) : $link;
-            echo '<tr class="' . ($warn ? 'warn' : '') . '"><td><a href="' . esc_url(self::url(array('tab' => 'clients', 'edit' => $c['id']))) . '"><b>' . self::e($c['name']) . '</b></a>' . ($c['active'] ? '' : ' <span class="muted small">(tạm tắt)</span>') . '</td>';
+            echo '<tr class="' . ($warn ? 'warn' : '') . '"><td style="min-width:150px"><a href="' . esc_url(self::url(array('tab' => 'clients', 'edit' => $c['id']))) . '"><b>' . self::e($c['name']) . '</b></a>' . ($c['active'] ? '' : ' <span class="muted small">(tạm tắt)</span>') . '</td>';
             echo '<td class="num">' . ($r['fb'] ? self::money($r['fb']) : '<span class="muted">—</span>') . '</td><td class="num">' . ($r['gg'] ? self::money($r['gg']) : '<span class="muted">—</span>') . '</td><td class="num">' . self::money($r['fee']) . '</td><td class="num">' . self::money($r['vat']) . '</td><td class="num"><b>' . self::money($r['total']) . '</b></td><td class="num pos">' . self::money($r['paid']) . '</td>';
+            echo '<td class="num">' . ($kq > 0 ? self::money(round($kq)) : '<span class="muted">—</span>') . '</td><td class="num">' . ($kq > 0 ? self::money($r['spend'] / $kq) : '<span class="muted">—</span>') . '</td>';
             echo '<td class="num ' . ($sum['balance'] < 0 ? 'neg' : '') . '"><b>' . self::money($sum['balance']) . '</b></td><td class="num">' . self::money($sum['burn']) . '</td>';
             echo '<td class="num ' . ($warn ? 'neg' : '') . '">' . ($sum['days_left'] === null ? '—' : self::e(number_format(max(0, $sum['days_left']), 1, ',', '.')) . ' ngày') . '</td>';
-            echo '<td class="row" style="flex-wrap:nowrap"><a href="' . esc_url($link_rg) . '" target="_blank">Mở</a> · <a href="#" onclick="navigator.clipboard.writeText(\'' . esc_js($link) . '\');this.textContent=\'Đã copy\';return false;">Copy link</a> · <a href="' . esc_url(self::url(array('tab' => 'payments', 'client' => $c['id']))) . '">+ Tiền</a></td></tr>';
+            echo '<td style="white-space:nowrap"><a href="' . esc_url($link_rg) . '" target="_blank">Mở</a> · <a href="#" onclick="return tnarCopy(\'' . esc_js($link) . '\',this)">Copy link</a> · <a href="' . esc_url(self::url(array('tab' => 'payments', 'client' => $c['id']))) . '">+ Tiền</a>' . ($remind ? '<div style="margin-top:6px"><button type="button" class="btn sm" data-text="' . esc_attr(TNAR_Report::reminder_text($c, $sum)) . '" onclick="return tnarCopy(this.getAttribute(\'data-text\'),this)">Copy tin nhắc</button></div>' : '') . '</td></tr>';
         }
         if ($clients) {
-            echo '<tr class="tot"><td>Tổng (khách đang chạy)</td><td class="num">' . self::money($tot['fb']) . '</td><td class="num">' . self::money($tot['gg']) . '</td><td class="num">' . self::money($tot['fee']) . '</td><td class="num">' . self::money($tot['vat']) . '</td><td class="num">' . self::money($tot['total']) . '</td><td class="num">' . self::money($tot['paid']) . '</td><td class="num">Còn dư: ' . self::money($tot['pos']) . '<br><span class="neg">Đang thiếu: ' . self::money(-$tot['neg']) . '</span></td><td></td><td></td><td></td></tr>';
+            echo '<tr class="tot"><td>Tổng (khách đang chạy)</td><td class="num">' . self::money($tot['fb']) . '</td><td class="num">' . self::money($tot['gg']) . '</td><td class="num">' . self::money($tot['fee']) . '</td><td class="num">' . self::money($tot['vat']) . '</td><td class="num">' . self::money($tot['total']) . '</td><td class="num">' . self::money($tot['paid']) . '</td><td class="num">' . self::money(round($tot['kq'])) . '</td><td class="num">' . ($tot['kq'] > 0 ? self::money($tot['spend'] / $tot['kq']) : '—') . '</td><td class="num">Còn dư: ' . self::money($tot['pos']) . '<br><span class="neg">Đang thiếu: ' . self::money(-$tot['neg']) . '</span></td><td></td><td></td><td></td></tr>';
         }
         echo '</tbody></table></div>';
-        echo '<p class="muted small">Chi phí, Phí DV, VAT, Phải thu, Đã chuyển: theo khoảng ngày đang chọn (phí cố định tính trọn phí của mỗi tháng có chi tiêu trong khoảng). VAT tính trên chi phí quảng cáo (không tính trên phí DV). Số dư hiện tại, TB trừ/ngày, Còn chạy: luôn tính tới hôm nay.</p>';
+        echo '<p class="muted small">Chi phí, Phí DV, VAT, Phải thu, Đã chuyển: theo khoảng ngày đang chọn (phí cố định tính trọn phí của mỗi tháng có chi tiêu trong khoảng). VAT tính trên chi phí quảng cáo (không tính trên phí DV). Số dư hiện tại, TB trừ/ngày, Còn chạy: luôn tính tới hôm nay. Kết quả = tin nhắn + lead + cuộc gọi + chuyển đổi Google (số do Facebook/Google báo); Giá/KQ = chi phí quảng cáo ÷ kết quả. "Copy tin nhắc" hiện ở khách số dư âm hoặc sắp hết – dán vào Zalo gửi khách.</p>';
 
         $meta_log = get_option('tnar_meta_log');
         $g_last = get_option('tnar_google_last');
@@ -302,6 +355,8 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
         else echo '<p class="muted">Chưa chạy lần nào.</p>';
         echo '<form method="post" action="' . esc_url(self::url()) . '" class="row">' . self::hidden('sync_meta') . 'Lấy lại từ ngày <input type="date" name="since" value="' . esc_attr(current_time('Y-m') . '-01') . '"><button class="btn sec">Đồng bộ Facebook ngay</button></form></div>';
         echo '<div class="card"><h2>Trạng thái</h2><table>';
+        $mok = get_option('tnar_meta_ok');
+        echo '<tr><td>Facebook</td><td>' . ($mok ? 'Đồng bộ thành công lần cuối: ' . self::e($mok) : '<span class="neg">Chưa đồng bộ thành công</span>') . '</td></tr>';
         echo '<tr><td>Google Ads (Script MCC)</td><td>' . ($g_last ? 'Nhận dữ liệu lần cuối: ' . self::e($g_last) : '<span class="neg">Chưa nhận dữ liệu</span>') . '</td></tr>';
         echo '<tr><td>Lịch chạy tự động</td><td>' . ($next ? 'Lần tới: ' . self::e(get_date_from_gmt(gmdate('Y-m-d H:i:s', $next), 'H:i d/m/Y')) : '<span class="neg">Chưa có lịch – tắt rồi bật lại plugin</span>') . '</td></tr>';
         echo '<tr><td>Email cảnh báo</td><td>' . ($alert_log ? 'Gửi lần cuối ' . self::e($alert_log['time']) . ': ' . self::e(implode(', ', $alert_log['clients'])) : 'Chưa gửi lần nào') . '</td></tr>';
@@ -338,7 +393,7 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
 
     private static function client_form($c) {
         $is_new = !$c;
-        if ($is_new) $c = array('id' => 0, 'name' => '', 'codes' => '', 'emails' => '', 'fee_type' => 'percent', 'fee_percent' => '', 'fee_fixed' => 0, 'opening_balance' => 0, 'start_month' => current_time('Y-m'), 'start_date' => current_time('Y-m-d'), 'alert_days' => 3, 'alert_client' => 1, 'active' => 1, 'token' => '');
+        if ($is_new) $c = array('id' => 0, 'name' => '', 'codes' => '', 'emails' => '', 'fee_type' => 'percent', 'fee_percent' => '', 'fee_fixed' => 0, 'opening_balance' => 0, 'start_month' => current_time('Y-m'), 'start_date' => current_time('Y-m-d'), 'alert_days' => 3, 'alert_client' => 1, 'active' => 1, 'token' => '', 'pay_bank' => 0);
         $s = tnar_settings();
         echo '<h1><a href="' . esc_url(self::url(array('tab' => 'clients'))) . '" class="muted" style="font-weight:400">Khách hàng /</a> ' . ($is_new ? 'Thêm khách' : self::e($c['name'])) . '</h1>';
         echo '<div class="card"><form method="post" action="' . esc_url(self::url()) . '">' . self::hidden('save_client', array('id' => (int) $c['id'])) . '<div class="form">';
@@ -366,10 +421,14 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
         echo '<label>Ngày bắt đầu tính</label><div><input type="date" name="start_date" value="' . esc_attr(TNAR_Calc::start_date($c)) . '"><div class="hint">Chi phí từ ngày này trở đi mới được tính. Tiền khách nạp trong tháng này (kể cả trước ngày bắt đầu) vẫn được cộng. Bắt đầu sau ngày 01 thì tháng lẻ đầu tiên <b>không tính phí cố định</b>.</div></div>';
         echo '<label>Số dư đầu kỳ</label><div><input type="text" name="opening_balance" class="w-m" value="' . esc_attr(self::money($c['opening_balance'])) . '"> đ<div class="hint">Số dư khách còn trước tháng bắt đầu (âm = khách đang nợ, VD -2.000.000).</div></div>';
         echo '<label>Cảnh báo khi còn chạy dưới</label><div class="row"><input type="number" step="0.5" min="0" name="alert_days" class="w-s" value="' . esc_attr((float) $c['alert_days']) . '"> ngày <label><input type="checkbox" name="alert_client" value="1" ' . checked($c['alert_client'], 1, false) . '> Gửi cả cho khách</label></div>';
+        $bn = tnar_banks();
+        $bl = function ($i) use ($s, $bn) { return (!empty($s['bank' . $i . '_bin']) && !empty($s['bank' . $i . '_acc'])) ? ($bn[$s['bank' . $i . '_bin']] ?? '') . ' ' . $s['bank' . $i . '_acc'] : 'chưa cài'; };
+        $pb = (int) ($c['pay_bank'] ?? 0);
+        echo '<label>Tài khoản nhận tiền</label><div><select name="pay_bank"><option value="0" ' . selected($pb, 0, false) . '>Mặc định (TK1 – ' . self::e($bl(1)) . ')</option><option value="1" ' . selected($pb, 1, false) . '>TK1 – ' . self::e($bl(1)) . '</option><option value="2" ' . selected($pb, 2, false) . '>TK2 – ' . self::e($bl(2)) . '</option></select><div class="hint">TK hiện đầu tiên ở nút "Nạp tiền" (mã QR) trên trang báo cáo của khách. Nội dung CK: <code>NAP ' . self::e($is_new ? 'MÃ' : TNAR_DB::pay_code($c)) . '</code>. Cài số TK ở tab Cài đặt.</div></div>';
         echo '<label>Trạng thái</label><div><label><input type="checkbox" name="active" value="1" ' . checked($c['active'], 1, false) . '> Đang chạy</label><div class="hint">Bỏ chọn = tắt link báo cáo, ngừng đồng bộ và cảnh báo.</div></div>';
         if (!$is_new) {
             $link = TNAR_Report::url($c);
-            echo '<label>Link báo cáo</label><div><a class="code" href="' . esc_url($link) . '" target="_blank">' . self::e($link) . '</a> <a href="#" class="small" onclick="navigator.clipboard.writeText(\'' . esc_js($link) . '\');this.textContent=\'Đã copy\';return false;">Copy</a></div>';
+            echo '<label>Link báo cáo</label><div><a class="code" href="' . esc_url($link) . '" target="_blank">' . self::e($link) . '</a> <a href="#" class="small" onclick="return tnarCopy(\'' . esc_js($link) . '\',this)">Copy</a></div>';
         }
         echo '<div></div><div><button class="btn">' . ($is_new ? 'Thêm khách' : 'Lưu thay đổi') . '</button></div>';
         echo '</div></form></div>';
@@ -462,6 +521,8 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
         $clients = TNAR_DB::clients();
         $filter = (int) ($_GET['client'] ?? 0);
         echo '<h1>Tiền khách chuyển</h1>';
+        self::sepay_block($clients);
+        self::paste_block($clients);
         echo '<div class="card"><h2>Nhập khoản mới</h2><form method="post" action="' . esc_url(self::url()) . '" class="row">' . self::hidden('add_payment');
         echo '<select name="client_id" required><option value="">— Chọn khách —</option>';
         foreach ($clients as $c) echo '<option value="' . (int) $c['id'] . '" ' . selected($filter, (int) $c['id'], false) . '>' . self::e($c['name']) . '</option>';
@@ -488,6 +549,82 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
         echo '</tbody></table></div>';
     }
 
+    /** Khối "Chờ duyệt (SePay)": giao dịch tiền vào chưa tự khớp được khách */
+    private static function sepay_block($clients) {
+        $pend = TNAR_DB::bank_tx('pending', 200);
+        $ign  = TNAR_DB::bank_tx('ignored', 10);
+        if (!$pend && !$ign && !TNAR_DB::bank_tx_count('matched')) return; // chưa dùng SePay
+        $names = array();
+        foreach ($clients as $c) $names[(int) $c['id']] = $c['name'];
+        echo '<div class="card sepay"><h2>Chờ duyệt (SePay) ' . ($pend ? '<span class="badge">' . count($pend) . '</span>' : '') . '</h2>';
+        if (!$pend) echo '<p class="muted" style="margin:0">Không có giao dịch chờ duyệt – mọi tiền vào có nội dung <code>NAP MÃ</code> đã tự ghi cho khách.</p>';
+        else {
+            echo '<p class="muted small" style="margin-top:0">Tiền vào tài khoản nhưng nội dung không có <code>NAP MÃ</code> đúng của 1 khách. Chọn khách rồi bấm <b>Ghi</b> (ghi vào tiền khách chuyển, ngày = ngày giao dịch), hoặc <b>Bỏ qua</b> nếu không phải tiền quảng cáo.</p>';
+            echo '<table><thead><tr><th>Thời gian</th><th class="num">Số tiền</th><th>Nội dung</th><th>Ghi cho khách</th></tr></thead><tbody>';
+            foreach ($pend as $t) {
+                $m = TNAR_Service::sepay_match($t['content']);
+                $sug = $m['suggest'];
+                $sim = TNAR_DB::similar_money($sug, substr($t['tx_time'], 0, 10), (int) $t['amount'], (int) $t['id']);
+                $dupw = '';
+                if ($sim['payments']) { $p0 = $sim['payments'][0]; $dupw = 'Có thể trùng: đã có khoản ' . self::money($t['amount']) . ' đ cùng ngày của ' . ($p0['client_name'] ?: 'khách #' . $p0['client_id']) . ($p0['note'] ? ' (' . $p0['note'] . ')' : '') . ' – kiểm tra trước khi ghi'; }
+                echo '<tr' . ($dupw ? ' class="dup"' : '') . '><td class="small">' . self::e(date('H:i d/m/Y', strtotime($t['tx_time']))) . '<div class="muted">' . self::e($t['gateway']) . '</div></td><td class="num"><b>' . self::money($t['amount']) . '</b></td><td class="small" style="max-width:340px;word-break:break-word">' . self::e($t['content']) . ($sug && isset($names[$sug]) ? '<div class="sug">Gợi ý: ' . self::e($names[$sug]) . ($m['client'] ? ' (nội dung NAP khớp, chưa tự ghi vì có thể trùng)' : ' (có mã nhưng thiếu chữ NAP)') . '</div>' : (count($m['hits']) > 1 ? '<div class="sug">Có mã của nhiều khách – chọn tay</div>' : '')) . ($dupw ? '<div class="sug dupw"><b>' . self::e($dupw) . '</b></div>' : '') . '</td><td>';
+                echo '<form method="post" action="' . esc_url(self::url()) . '" class="row" style="flex-wrap:nowrap">' . self::hidden('sepay_assign', array('tx' => (int) $t['id'])) . '<select name="client_id" class="sel" required><option value="">— Chọn khách —</option>';
+                foreach ($clients as $c) echo '<option value="' . (int) $c['id'] . '" ' . selected($sug, (int) $c['id'], false) . '>' . self::e($c['name']) . '</option>';
+                echo '</select><button class="btn sm">Ghi</button></form>';
+                echo '<form method="post" class="inline" action="' . esc_url(self::url()) . '" onsubmit="return confirm(\'Bỏ qua giao dịch ' . esc_js(self::money($t['amount'])) . ' đ? (Không ghi cho khách nào)\')">' . self::hidden('sepay_ignore', array('tx' => (int) $t['id'])) . '<button class="btn sm del" style="margin-top:6px">Bỏ qua</button></form></td></tr>';
+            }
+            echo '</tbody></table>';
+        }
+        if ($ign) {
+            echo '<details style="margin-top:12px"><summary class="muted small" style="cursor:pointer">Đã bỏ qua gần đây (' . count($ign) . ')</summary><table style="margin-top:6px"><tbody>';
+            foreach ($ign as $t) echo '<tr><td class="small">' . self::e(date('H:i d/m/Y', strtotime($t['tx_time']))) . '</td><td class="num">' . self::money($t['amount']) . '</td><td class="small">' . self::e($t['content']) . '</td><td><form method="post" class="inline" action="' . esc_url(self::url()) . '">' . self::hidden('sepay_restore', array('tx' => (int) $t['id'])) . '<button class="btn sm sec">Đưa lại chờ duyệt</button></form></td></tr>';
+            echo '</tbody></table></details>';
+        }
+        echo '</div>';
+    }
+
+    /** "Dán sao kê": cho ngân hàng chưa nối SePay (VIB, hoặc VPBank khi liên kết lỗi) */
+    private static function paste_block($clients) {
+        $text = (string) get_transient(self::paste_k());
+        $rows = $text !== '' ? TNAR_Service::paste_preview($text) : array();
+        $names = array();
+        foreach ($clients as $c) $names[(int) $c['id']] = $c['name'];
+        $st_label = array('matched' => 'Đã ghi trước đó', 'pending' => 'Đã có – đang chờ duyệt', 'ignored' => 'Đã có – đã bỏ qua');
+        echo '<div class="card"><h2>Dán sao kê <span class="muted small" style="font-weight:400">– ngân hàng chưa nối SePay (VIB, hoặc VPBank khi liên kết lỗi)</span></h2>';
+        if ($rows) {
+            echo '<form method="post" action="' . esc_url(self::url()) . '" onsubmit="if(event.submitter&&event.submitter.value===\'paste_cancel\')return true;var d=this.querySelectorAll(\'tr.dup input[type=checkbox]:checked\').length;return !d||confirm(d+\' dòng đang tick bị đánh dấu &quot;Có thể trùng&quot; (đã có khoản cùng ngày, cùng số tiền). Vẫn ghi?\')">' . self::hidden('paste_save');
+            echo '<table><thead><tr><th><input type="checkbox" title="Chọn/bỏ chọn mọi dòng (trừ dòng Có thể trùng)" onclick="var c=this.closest(\'table\').querySelectorAll(\'tbody tr:not(.dup) input[type=checkbox]:not(:disabled)\');for(var i=0;i<c.length;i++)c[i].checked=this.checked"></th><th>Ngày</th><th class="num">Số tiền</th><th>Nội dung</th><th>Ghi cho khách</th></tr></thead><tbody>';
+            foreach ($rows as $i => $r) {
+                $done = $r['status'] !== '';
+                $def = $r['client'];
+                $dup = !$done && !empty($r['dup']);
+                echo '<tr class="' . ($done ? 'muted' : ($dup ? 'dup' : '')) . '"><td><input type="checkbox" name="sel[' . (int) $i . ']" value="1" ' . ($done ? 'disabled' : checked($def > 0 && !$dup, true, false)) . '></td>';
+                echo '<td>' . self::e(date('d/m/Y', strtotime($r['date']))) . '</td><td class="num"><b>' . self::money($r['amount']) . '</b></td><td class="small" style="max-width:360px;word-break:break-word">' . self::e($r['content']);
+                if ($done) echo '<div class="sug">' . self::e($st_label[$r['status']] ?? 'Đã có') . '</div>';
+                if ($dup) echo '<div class="sug dupw"><b>' . self::e($r['dup']) . '</b> – không tick sẵn; chỉ tick nếu chắc đây là khoản khác</div>';
+                if (!$done) {
+                    if (!$def && $r['suggest'] && isset($names[$r['suggest']])) echo '<div class="sug">Gợi ý: ' . self::e($names[$r['suggest']]) . ' (có mã nhưng thiếu chữ NAP – chọn tay)</div>';
+                    elseif ($r['hits'] > 1) echo '<div class="sug">Có mã của nhiều khách – chọn tay</div>';
+                }
+                echo '</td><td>';
+                if ($done) echo '<span class="muted small">—</span>';
+                else {
+                    echo '<select name="cl[' . (int) $i . ']" class="sel"><option value="0">— Chọn khách —</option>';
+                    foreach ($clients as $c) echo '<option value="' . (int) $c['id'] . '" ' . selected($def, (int) $c['id'], false) . '>' . self::e($c['name']) . '</option>';
+                    echo '</select>';
+                }
+                echo '</td></tr>';
+            }
+            echo '</tbody></table><div class="row" style="margin-top:12px"><button class="btn">Ghi các dòng đã chọn</button><button class="btn sec" name="do" value="paste_cancel">Huỷ</button>';
+            echo '<span class="muted small">Dòng tick sẵn = nội dung có <code>NAP MÃ</code> khớp đúng 1 khách và chưa có khoản cùng ngày, cùng số tiền (dòng <b>Có thể trùng</b> không tick sẵn – thường là tiền SePay đã tự ghi). Ghi vào tiền khách chuyển với ghi chú "Sao kê: …". Dán lại cùng dòng sẽ không bị ghi 2 lần.</span></div></form>';
+        } else {
+            echo '<form method="post" action="' . esc_url(self::url()) . '">' . self::hidden('paste_preview');
+            echo '<textarea name="statement" rows="6" style="width:100%;font:13px/1.4 ui-monospace,Menlo,Consolas,monospace;padding:10px;border:1px solid #cfd5e1;border-radius:8px" placeholder="Copy các dòng lịch sử giao dịch từ app/web ngân hàng hoặc file Excel sao kê rồi dán vào đây, VD:&#10;01/12/2026 10:15:20&#9;NAP KIAQB chuyen tien&#9;+3.500.000&#9;12.345.678&#10;2026-12-01 3500000 NAP KIAQB" required></textarea>';
+            echo '<div class="row" style="margin-top:8px"><button class="btn sec">Đọc sao kê</button><span class="muted small">Mỗi giao dịch 1 dòng, có ngày + số tiền; dòng tiêu đề và dòng tiền ra (số âm / "-") tự bỏ qua. Bước sau xem trước rồi mới ghi.</span></div></form>';
+        }
+        echo '</div>';
+    }
+
     /* ---------- Cài đặt ---------- */
 
     private static function tab_settings() {
@@ -506,6 +643,15 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
         echo '<label>Email của mình</label><div><input type="email" name="admin_email" class="w-full" value="' . esc_attr($s['admin_email']) . '"></div>';
         echo '<label>Chỉ gửi trong khung giờ</label><div class="row"><input type="number" name="alert_hour_from" min="0" max="23" class="w-s" value="' . (int) $s['alert_hour_from'] . '">h đến <input type="number" name="alert_hour_to" min="1" max="24" class="w-s" value="' . (int) $s['alert_hour_to'] . '">h <span class="muted small">tối đa 1 email/khách/ngày</span></div>';
         echo '<label>Tự động cập nhật plugin</label><div><label><input type="checkbox" name="auto_update" value="1" ' . checked(!empty($s['auto_update']), true, false) . '> Tự cài bản mới khi có Release trên GitHub</label></div>';
+        echo '<h2 style="grid-column:1/-1;margin:10px 0 0">Nạp tiền (mã QR VietQR trên trang báo cáo khách)</h2>';
+        foreach (array(1, 2) as $i) {
+            echo '<label>Tài khoản nhận ' . $i . ($i === 1 ? ' (mặc định)' : ' (tuỳ chọn)') . '</label><div><div class="bank"><select name="bank' . $i . '_bin"><option value="">— Ngân hàng —</option>';
+            foreach (tnar_banks() as $bin => $bn) echo '<option value="' . esc_attr($bin) . '" ' . selected($s['bank' . $i . '_bin'], $bin, false) . '>' . self::e($bn) . '</option>';
+            echo '</select><input type="text" name="bank' . $i . '_acc" inputmode="numeric" placeholder="Số tài khoản" value="' . esc_attr($s['bank' . $i . '_acc']) . '"><input type="text" name="bank' . $i . '_name" placeholder="Tên chủ TK (VD NGUYEN VAN A)" value="' . esc_attr($s['bank' . $i . '_name']) . '"></div></div>';
+        }
+        echo '<div></div><div class="hint" style="margin-top:-8px">Chưa chọn ngân hàng + số TK thì trang khách không hiện nút "Nạp tiền". Số TK chỉ giữ chữ số; tên chủ TK tự viết hoa không dấu. Có TK2 thì khách chuyển qua lại 2 ngân hàng; chọn TK riêng cho từng khách ở form khách.</div>';
+        echo '<label>Số Zalo</label><div><input type="text" name="zalo_phone" class="w-m" inputmode="tel" value="' . esc_attr($s['zalo_phone']) . '" placeholder="VD 0912345678"> <span class="muted small">nút "Nhắn Zalo" trên trang khách</span></div>';
+        echo '<label>Số gọi điện</label><div><input type="text" name="call_phone" class="w-m" inputmode="tel" value="' . esc_attr($s['call_phone']) . '" placeholder="VD 0912345678"> <span class="muted small">nút "Gọi"</span></div>';
         echo '<h2 style="grid-column:1/-1;margin:10px 0 0">Link báo cáo khách</h2>';
         echo '<label>Đường dẫn</label><div class="row">' . self::e(home_url('/')) . '<input type="text" name="report_slug" class="w-m" value="' . esc_attr($s['report_slug']) . '">/&lt;mã khách&gt;/</div>';
         echo '<div></div><div><button class="btn">Lưu cài đặt</button></div></div></form></div>';
@@ -516,6 +662,12 @@ select.sel{max-width:240px}tr.un td{background:#fffaf9}
         echo '<p><b>SECRET</b><br><span class="code">' . self::e($s['google_secret']) . '</span></p>';
         echo '<form method="post" action="' . esc_url(self::url()) . '" onsubmit="return confirm(\'Script Google đang dùng khoá cũ sẽ bị từ chối cho tới khi bạn cập nhật khoá mới. Tiếp tục?\')">' . self::hidden('new_secret') . '<button class="btn sm sec">Tạo khoá mới</button></form></div>';
 
+        echo '<div class="card"><h2>SePay – tự ghi tiền khách chuyển</h2>';
+        echo '<p class="small" style="margin-top:0">SePay → <b>Tích hợp Webhooks</b> → Thêm webhook: chọn tài khoản ngân hàng, <b>chỉ chọn giao dịch tiền vào</b>, gọi tới URL dưới, Kiểu chứng thực <b>API Key</b>, dán khoá dưới.</p>';
+        echo '<p><b>URL webhook</b><br><span class="code">' . self::e(rest_url('tnar/v1/sepay')) . '</span> <a href="#" class="small" onclick="return tnarCopy(\'' . esc_js(rest_url('tnar/v1/sepay')) . '\',this)">Copy</a></p>';
+        echo '<p><b>API Key</b><br><span class="code">' . self::e($s['sepay_key']) . '</span> <a href="#" class="small" onclick="return tnarCopy(\'' . esc_js($s['sepay_key']) . '\',this)">Copy</a></p>';
+        echo '<p class="muted small">Khách chuyển với nội dung <code>NAP MÃ</code> (mã khách đầu tiên, chưa có mã thì <code>NAP KH{số}</code>) → tự cộng vào tiền khách chuyển. Nội dung khác → vào mục "Chờ duyệt" ở tab Tiền khách chuyển.</p>';
+        echo '<form method="post" action="' . esc_url(self::url()) . '" onsubmit="return confirm(\'Webhook SePay đang dùng khoá cũ sẽ bị từ chối cho tới khi bạn dán khoá mới. Tiếp tục?\')">' . self::hidden('new_sepay_key') . '<button class="btn sm sec">Tạo khoá mới</button></form></div>';
         echo '<div class="card"><h2>Đổi mật khẩu trang quản lý</h2><form method="post" action="' . esc_url(self::url()) . '">' . self::hidden('change_pass');
         echo '<div class="form" style="grid-template-columns:150px 1fr">';
         if (get_option('tnar_front_pass')) echo '<label>Mật khẩu hiện tại</label><div><input type="password" name="old_pw" autocomplete="current-password" required></div>';

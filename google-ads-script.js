@@ -1,6 +1,7 @@
 /**
  * TNA Ads Report – Google Ads Script cho tài khoản MCC (Người quản lý)
- * Gửi chi phí theo ngày + chiến dịch của từng tài khoản con về website.
+ * Gửi chi phí + kết quả (chuyển đổi, cuộc gọi) theo ngày + chiến dịch của từng tài khoản con về website.
+ * Bản 1.4.0: thêm metrics.conversions và metrics.phone_calls – nhớ DÁN LẠI toàn bộ file này vào Google Ads.
  *
  * Cách dùng: Google Ads (MCC) → Công cụ → Hành động hàng loạt → Tập lệnh → (+) → dán toàn bộ file này
  * → Uỷ quyền → Xem trước → Lưu → Tần suất: Hằng giờ.
@@ -40,7 +41,8 @@ function sendAccount(acc) {
   var since = BACKFILL_FROM || Utilities.formatDate(new Date(now.getTime() - (DAYS_BACK - 1) * 86400000), tz, 'yyyy-MM-dd');
 
   var query =
-    'SELECT campaign.id, campaign.name, segments.date, metrics.cost_micros, metrics.impressions, metrics.clicks ' +
+    'SELECT campaign.id, campaign.name, segments.date, metrics.cost_micros, metrics.impressions, metrics.clicks, ' +
+    'metrics.conversions, metrics.phone_calls ' +
     'FROM campaign ' +
     "WHERE segments.date BETWEEN '" + since + "' AND '" + until + "' " +
     'AND metrics.impressions > 0';
@@ -54,12 +56,15 @@ function sendAccount(acc) {
       campaign_name: r.campaign.name,
       cost: Number(r.metrics.costMicros || 0) / 1000000,
       impressions: Number(r.metrics.impressions || 0),
-      clicks: Number(r.metrics.clicks || 0)
+      clicks: Number(r.metrics.clicks || 0),
+      conv: Number(r.metrics.conversions || 0),
+      calls: Number(r.metrics.phoneCalls || 0)
     });
   }
   // Chiến dịch có chi phí nhưng 0 hiển thị (hiếm) – lấy thêm để không sót tiền
   var q2 =
-    'SELECT campaign.id, campaign.name, segments.date, metrics.cost_micros, metrics.impressions, metrics.clicks ' +
+    'SELECT campaign.id, campaign.name, segments.date, metrics.cost_micros, metrics.impressions, metrics.clicks, ' +
+    'metrics.conversions, metrics.phone_calls ' +
     'FROM campaign ' +
     "WHERE segments.date BETWEEN '" + since + "' AND '" + until + "' " +
     'AND metrics.impressions = 0 AND metrics.cost_micros > 0';
@@ -68,7 +73,8 @@ function sendAccount(acc) {
     var x = r2.next();
     rows.push({
       date: x.segments.date, campaign_id: String(x.campaign.id), campaign_name: x.campaign.name,
-      cost: Number(x.metrics.costMicros || 0) / 1000000, impressions: 0, clicks: Number(x.metrics.clicks || 0)
+      cost: Number(x.metrics.costMicros || 0) / 1000000, impressions: 0, clicks: Number(x.metrics.clicks || 0),
+      conv: Number(x.metrics.conversions || 0), calls: Number(x.metrics.phoneCalls || 0)
     });
   }
 

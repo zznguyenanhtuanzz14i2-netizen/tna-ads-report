@@ -3,7 +3,10 @@
  * Endpoint nhận dữ liệu từ Google Ads Script (chạy trong MCC).
  * POST /wp-json/tnar/v1/google   header: X-TNAR-Key: <khoá bí mật>
  * Body: {"account_id":"123-456-7890","name":"...","currency":"VND","since":"2026-12-01","until":"2026-12-03",
- *        "rows":[{"date":"2026-12-01","campaign_id":"1","campaign_name":"...","cost":12345,"impressions":1,"clicks":1}]}
+ *        "rows":[{"date":"2026-12-01","campaign_id":"1","campaign_name":"...","cost":12345,"impressions":1,"clicks":1,"conv":2.5,"calls":1}]}
+ *        (conv, calls từ bản 1.4.0 – script cũ không gửi thì tính 0)
+ *
+ * POST /wp-json/tnar/v1/sepay   header: Authorization: Apikey <khoá SePay>  – webhook giao dịch tiền vào của SePay
  */
 if (!defined('ABSPATH')) exit;
 
@@ -15,6 +18,11 @@ class TNAR_Rest {
                 'methods'             => 'POST',
                 'callback'            => array(__CLASS__, 'google'),
                 'permission_callback' => array(__CLASS__, 'auth'),
+            ));
+            register_rest_route('tnar/v1', '/sepay', array(
+                'methods'             => 'POST',
+                'callback'            => array(__CLASS__, 'sepay'),
+                'permission_callback' => array(__CLASS__, 'auth_sepay'),
             ));
             register_rest_route('tnar/v1', '/ping', array(
                 'methods'             => 'GET',
@@ -60,6 +68,8 @@ class TNAR_Rest {
                 'spend'         => (float) ($r['cost'] ?? 0),
                 'impressions'   => (int) ($r['impressions'] ?? 0),
                 'clicks'        => (int) ($r['clicks'] ?? 0),
+                'conv'          => (float) ($r['conv'] ?? 0),
+                'calls'         => (int) ($r['calls'] ?? 0),
             );
         }
 
@@ -68,5 +78,35 @@ class TNAR_Rest {
         update_option('tnar_google_last', current_time('mysql'), false);
 
         return array('ok' => true, 'account_id' => $acc, 'rows' => $n);
+    }
+
+    /**
+     * Xác thực webhook SePay: header "Authorization: Apikey <khoá>" (chấp nhận cả "Bearer <khoá>").
+     * Hosting nào làm rơi header Authorization thì dùng dự phòng ?key=<khoá> trên URL webhook.
+     */
+    public static function auth_sepay(WP_REST_Request $req) {
+        $s = tnar_settings();
+        $h = trim((string) $req->get_header('authorization'));
+        if ($h === '') {
+            foreach (array('HTTP_AUTHORIZATION', 'REDIRECT_HTTP_AUTHORIZATION') as $k) {
+                if (!empty($_SERVER[$k])) { $h = trim((string) wp_unslash($_SERVER[$k])); break; }
+            }
+        }
+        $key = '';
+        if (preg_match('/^(?:Apikey|Bearer)\s+(\S+)$/i', $h, $m)) $key = $m[1];
+        if ($key === '') $key = (string) $req->get_param('key');
+        if (empty($s['sepay_key']) || $key === '' || !hash_equals((string) $s['sepay_key'], $key)) {
+            return new WP_Error('tnar_unauthorized', 'Sai khoá API', array('status' => 401));
+        }
+        return true;
+    }
+
+    public static function sepay(WP_REST_Request $req) {
+        $p = $req->get_json_params();
+        if (!is_array($p)) $p = $req->get_body_params();
+        if (!is_array($p) || !isset($p['id'])) return new WP_Error('tnar_bad', 'Thiếu id giao dịch', array('status' => 400));
+        $r = TNAR_Service::sepay_receive($p);
+        if ($r === 'error') return new WP_Error('tnar_db', 'Không lưu được giao dịch, vui lòng gửi lại', array('status' => 500)); // SePay tự gửi lại
+        return array('success' => true, 'status' => $r);
     }
 }

@@ -36,9 +36,11 @@ class TNAR_Meta {
         if (empty($s['meta_token'])) return array('ok' => false, 'msg' => 'Chưa nhập token Facebook');
 
         $log = array();
+        $err = null; // lỗi gần nhất của lần chạy này: ['msg','code']
         $found = self::discover($s);
         if (is_wp_error($found)) {
             $log[] = 'Không quét được danh sách tài khoản: ' . $found->get_error_message();
+            $err = array('msg' => $found->get_error_message(), 'code' => self::err_code($found));
             $found = (array) get_option('tnar_meta_accounts', array()); // dùng danh sách lần trước
         } else {
             $log[] = 'Tìm thấy ' . count($found) . ' tài khoản trong BM.';
@@ -52,12 +54,22 @@ class TNAR_Meta {
         if (!$since) $since = date('Y-m-d', strtotime($today . ' -' . max(1, (int) $s['meta_days_back']) . ' day'));
 
         $all_ok = true;
+        $n_ok = 0;
         foreach ($ids as $id) {
             $r = self::sync_account($id, $since, $until, $s);
-            if (!$r['ok']) $all_ok = false;
+            if (!$r['ok']) {
+                $all_ok = false;
+                if (!$err || (int) ($r['code'] ?? 0) === 190) $err = array('msg' => 'act_' . $id . ': ' . $r['msg'], 'code' => (int) ($r['code'] ?? 0));
+            } else {
+                $n_ok++;
+            }
             $log[] = 'act_' . $id . ': ' . $r['msg'];
         }
         update_option('tnar_meta_log', array('time' => current_time('mysql'), 'lines' => $log), false);
+        // Mốc cảnh báo "dữ liệu ngừng cập nhật": thành công ≥ 1 TK; lỗi gần nhất (xoá khi lần chạy không còn lỗi)
+        if ($n_ok > 0) update_option('tnar_meta_ok', current_time('mysql'), false);
+        if ($err) update_option('tnar_meta_err', array('time' => current_time('mysql'), 'msg' => $err['msg'], 'code' => (int) $err['code']), false);
+        else delete_option('tnar_meta_err');
         return array('ok' => $all_ok && !is_wp_error($found), 'msg' => implode("\n", $log));
     }
 
@@ -70,7 +82,7 @@ class TNAR_Meta {
         $info = self::get($base, array('fields' => 'name,currency,timezone_name', 'access_token' => $s['meta_token']));
         if (is_wp_error($info)) {
             TNAR_DB::touch_seen('meta', $id, null, null, $info->get_error_message());
-            return array('ok' => false, 'msg' => 'Lỗi: ' . $info->get_error_message());
+            return array('ok' => false, 'msg' => 'Lỗi: ' . $info->get_error_message(), 'code' => self::err_code($info));
         }
 
         // Chia khoảng ngày dài thành các đoạn 31 ngày để tránh giới hạn của API
@@ -83,7 +95,7 @@ class TNAR_Meta {
                 'level'          => 'campaign',
                 'time_increment' => 1,
                 'time_range'     => wp_json_encode(array('since' => $start, 'until' => $end)),
-                'fields'         => 'campaign_id,campaign_name,spend,impressions,clicks',
+                'fields'         => 'campaign_id,campaign_name,spend,impressions,clicks,actions',
                 'limit'          => 500,
                 'access_token'   => $s['meta_token'],
             );
@@ -93,7 +105,7 @@ class TNAR_Meta {
                 $res = self::get($next);
                 if (is_wp_error($res)) {
                     TNAR_DB::touch_seen('meta', $id, $info['name'] ?? null, $info['currency'] ?? null, $res->get_error_message());
-                    return array('ok' => false, 'msg' => 'Lỗi: ' . $res->get_error_message());
+                    return array('ok' => false, 'msg' => 'Lỗi: ' . $res->get_error_message(), 'code' => self::err_code($res));
                 }
                 foreach (($res['data'] ?? array()) as $d) {
                     $rows[] = array(
@@ -103,7 +115,7 @@ class TNAR_Meta {
                         'spend'         => (float) ($d['spend'] ?? 0),
                         'impressions'   => (int) ($d['impressions'] ?? 0),
                         'clicks'        => (int) ($d['clicks'] ?? 0),
-                    );
+                    ) + self::parse_actions($d['actions'] ?? array());
                 }
                 $next = $res['paging']['next'] ?? null;
             }
@@ -116,6 +128,33 @@ class TNAR_Meta {
         return array('ok' => true, 'msg' => sprintf('OK %d dòng (%s → %s)%s', $n, $since, $until, $warn));
     }
 
+    /**
+     * Kết quả từ mảng actions của Insights:
+     *   msgs  = onsite_conversion.messaging_conversation_started_7d
+     *   leads = onsite_conversion.lead_grouped (nếu có), không thì lead (không cộng chồng)
+     *   calls = click_to_call_native_call_placed (không có = 0)
+     */
+    public static function parse_actions($actions) {
+        $v = array();
+        foreach ((array) $actions as $a) {
+            if (!is_array($a) || !isset($a['action_type'])) continue;
+            $v[(string) $a['action_type']] = (int) round((float) ($a['value'] ?? 0));
+        }
+        return array(
+            'msgs'  => $v['onsite_conversion.messaging_conversation_started_7d'] ?? 0,
+            'leads' => $v['onsite_conversion.lead_grouped'] ?? ($v['lead'] ?? 0),
+            'calls' => $v['click_to_call_native_call_placed'] ?? 0,
+        );
+    }
+
+    /** Mã lỗi Facebook từ WP_Error (VD 190 = token hết hạn/bị thu hồi), 0 nếu không rõ */
+    public static function err_code($e) {
+        if (!is_wp_error($e)) return 0;
+        $d = $e->get_error_data();
+        if (is_array($d) && isset($d['fb_code'])) return (int) $d['fb_code'];
+        return preg_match('/\[code (\d+)\]/', $e->get_error_message(), $m) ? (int) $m[1] : 0;
+    }
+
     /** GET JSON, trả về mảng hoặc WP_Error */
     private static function get($url, $params = null) {
         if ($params) $url = add_query_arg(array_map('rawurlencode', $params), $url);
@@ -124,7 +163,7 @@ class TNAR_Meta {
         $body = json_decode(wp_remote_retrieve_body($resp), true);
         if (!is_array($body)) return new WP_Error('tnar_meta', 'Phản hồi không hợp lệ từ Facebook (HTTP ' . wp_remote_retrieve_response_code($resp) . ')');
         if (isset($body['error'])) {
-            return new WP_Error('tnar_meta', ($body['error']['message'] ?? 'Lỗi API') . ' [code ' . ($body['error']['code'] ?? '?') . ']');
+            return new WP_Error('tnar_meta', ($body['error']['message'] ?? 'Lỗi API') . ' [code ' . ($body['error']['code'] ?? '?') . ']', array('fb_code' => (int) ($body['error']['code'] ?? 0)));
         }
         return $body;
     }

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: TNA Ads Report – Báo cáo chi phí quảng cáo
  * Description: Báo cáo chi phí Facebook Ads + Google Ads cho từng khách: chi phí, phí dịch vụ, VAT, tiền khách chuyển, số dư chốt theo tháng, cảnh báo sắp hết ngân sách qua email.
- * Version: 1.3.4
+ * Version: 1.4.0
  * Author: Tuấn Nguyễn Ads
  * Text Domain: tna-ads-report
  * Requires PHP: 7.4
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('TNAR_VERSION', '1.3.4');
+define('TNAR_VERSION', '1.4.0');
 define('TNAR_FILE', __FILE__);
 define('TNAR_DIR', plugin_dir_path(__FILE__));
 define('TNAR_URL', plugin_dir_url(__FILE__));
@@ -45,6 +45,32 @@ function tnar_defaults() {
         'alert_hour_to'  => 20,
         'report_slug'    => 'bao-cao',
         'auto_update'    => 1,
+        // 1.4.0: nạp tiền VietQR + SePay
+        'bank1_bin'      => '',
+        'bank1_acc'      => '',
+        'bank1_name'     => '',
+        'bank2_bin'      => '',
+        'bank2_acc'      => '',
+        'bank2_name'     => '',
+        'zalo_phone'     => '',
+        'call_phone'     => '',
+        'sepay_key'      => '',
+    );
+}
+
+/** Ngân hàng nhận tiền hỗ trợ (mã BIN VietQR => tên) */
+function tnar_banks() {
+    return array(
+        '970432' => 'VPBank',
+        '970441' => 'VIB',
+        '970436' => 'Vietcombank',
+        '970407' => 'Techcombank',
+        '970422' => 'MB',
+        '970416' => 'ACB',
+        '970418' => 'BIDV',
+        '970415' => 'VietinBank',
+        '970423' => 'TPBank',
+        '970403' => 'Sacombank',
     );
 }
 
@@ -58,6 +84,9 @@ register_activation_hook(__FILE__, function () {
     $s = tnar_settings();
     if (empty($s['google_secret'])) {
         $s['google_secret'] = wp_generate_password(32, false, false);
+    }
+    if (empty($s['sepay_key'])) {
+        $s['sepay_key'] = wp_generate_password(32, false, false);
     }
     update_option('tnar_settings', $s);
     if (!wp_next_scheduled('tnar_hourly')) {
@@ -84,6 +113,7 @@ add_action('plugins_loaded', function () {
 add_action('tnar_hourly', function () {
     TNAR_Meta::sync_all();
     TNAR_Alert::check_all();
+    TNAR_Alert::check_stale();
 });
 
 // Cập nhật plugin bằng cách tải đè không chạy hook kích hoạt → tự làm mới đường dẫn khi đổi phiên bản

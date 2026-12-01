@@ -44,6 +44,56 @@ class TNAR_Report {
         return number_format((float) $v, 0, ',', '.') . ' đ';
     }
 
+    /** Số nguyên kiểu VN: 1.234 */
+    public static function num($v) {
+        return number_format(round((float) $v), 0, ',', '.');
+    }
+
+    /**
+     * Thông tin nạp tiền VietQR của khách. null = chưa cấu hình tài khoản nhận.
+     * ['amount' => số gợi ý đủ chạy 15 ngày (0 = không điền), 'content' => 'NAP MÃ', 'banks' => [[i,bin,bank,acc,name,qr], ...] (TK ưu tiên của khách đứng đầu)]
+     */
+    public static function topup($client, $sum, $s = null) {
+        if (!$s) $s = tnar_settings();
+        $names = tnar_banks();
+        $list = array();
+        foreach (array(1, 2) as $i) {
+            $bin = (string) ($s['bank' . $i . '_bin'] ?? ''); $acc = (string) ($s['bank' . $i . '_acc'] ?? '');
+            if ($bin !== '' && $acc !== '' && isset($names[$bin])) $list[$i] = array('i' => $i, 'bin' => $bin, 'bank' => $names[$bin], 'acc' => $acc, 'name' => (string) ($s['bank' . $i . '_name'] ?? ''));
+        }
+        if (!$list) return null;
+        $pref = ((int) ($client['pay_bank'] ?? 0) === 2) ? 2 : 1; // 0 = mặc định = TK1
+        if (isset($list[$pref])) { $first = array($pref => $list[$pref]); unset($list[$pref]); $list = $first + $list; }
+        $amount  = TNAR_Calc::topup_amount($sum['balance'], $sum['burn']);
+        $content = 'NAP ' . TNAR_DB::pay_code($client);
+        foreach ($list as $k => $b) {
+            $q = array();
+            if ($amount > 0) $q['amount'] = $amount;
+            $q['addInfo'] = $content;
+            if ($b['name'] !== '') $q['accountName'] = $b['name'];
+            $list[$k]['qr'] = 'https://img.vietqr.io/image/' . rawurlencode($b['bin']) . '-' . rawurlencode($b['acc']) . '-compact2.png?' . http_build_query($q, '', '&', PHP_QUERY_RFC3986);
+        }
+        return array('amount' => $amount, 'content' => $content, 'banks' => array_values($list));
+    }
+
+    /** Tin nhắc nạp tiền gửi khách qua Zalo (xưng anh/chị – em) */
+    public static function reminder_text($client, $sum) {
+        $m = function ($v) { return number_format((float) $v, 0, ',', '.') . ' đ'; };
+        $bal  = (int) round($sum['balance']);
+        $days = ($sum['days_left'] === null || $sum['days_left'] <= 0) ? ($bal <= 0 ? '0' : '—') : number_format($sum['days_left'], 1, ',', '.');
+        $amount  = TNAR_Calc::topup_amount($sum['balance'], $sum['burn']);
+        $content = 'NAP ' . TNAR_DB::pay_code($client);
+        $t  = 'Em chào anh/chị ' . $client['name'] . '. Em gửi cập nhật ngân sách quảng cáo đến ' . current_time('d/m') . ":\n";
+        $t .= '- Số dư hiện tại: ' . $m($bal) . ($bal < 0 ? ' (đang thiếu ' . $m(-$bal) . ')' : '') . "\n";
+        $t .= '- Ước tính còn chạy: ' . $days . " ngày\n";
+        $t .= $amount > 0
+            ? 'Để quảng cáo chạy liên tục, anh/chị chuyển giúp em ' . $m($amount) . ', nội dung: ' . $content . ".\n"
+            : 'Để quảng cáo chạy liên tục, anh/chị chuyển khoản giúp em với nội dung: ' . $content . ".\n";
+        $t .= 'Xem báo cáo và mã QR: ' . self::url($client) . "\n";
+        $t .= 'Em cảm ơn anh/chị!';
+        return $t;
+    }
+
     public static function render($client) {
         $s   = tnar_settings();
         $sum = TNAR_DB::summary($client);
@@ -61,8 +111,13 @@ class TNAR_Report {
         $sf    = max($from, TNAR_Calc::start_date($client));
         $daily = $sf > $to ? array() : TNAR_DB::daily($client['id'], $sf, $to);
         $camps = $sf > $to ? array() : TNAR_DB::campaigns($client['id'], $sf, $to);
+        $res   = $sf > $to ? array('msgs' => 0, 'leads' => 0, 'calls' => 0, 'conv' => 0, 'total' => 0) : TNAR_DB::results($client['id'], $sf, $to);
         $pf    = max($from, $client['start_month'] . '-01'); // tiền nạp trong tháng bắt đầu vẫn tính
         $pays  = $pf > $to ? array() : TNAR_DB::payments($client['id'], $pf, $to, 1000);
+        $top   = self::topup($client, $sum, $s);
+        $dt    = TNAR_DB::data_time($client['id']);
+        $warn  = $sum['days_left'] !== null && $sum['days_left'] < (float) $client['alert_days'];
+        $zalo  = (string) ($s['zalo_phone'] ?? ''); $call = (string) ($s['call_phone'] ?? '');
 
         // Dữ liệu biểu đồ: theo ngày nếu ≤ 92 ngày, theo tháng nếu dài hơn
         $last = min($to, $today);
@@ -88,6 +143,7 @@ class TNAR_Report {
             : 'Phí dịch vụ (' . ($row ? $pct($row['fee_rate']) : (implode(' / ', array_map($pct, $rs['rates'])) ?: '%')) . ')';
         $base = self::url($client);
         $hidden = get_option('permalink_structure') ? array() : array('tnar_token' => $client['token']);
+        $topbtn = function ($cls = '') use ($top) { return $top ? '<button type="button" class="btn-top ' . $cls . '" data-topup>Nạp tiền</button>' : ''; };
         ?><!doctype html>
 <html lang="vi"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -97,45 +153,120 @@ class TNAR_Report {
 :root{--bg:#f4f6fa;--card:#fff;--text:#1d2433;--muted:#6b7385;--line:#e6e9f0;--fb:#1877f2;--gg:#34a853;--red:#d93025;--accent:#0b5cff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 -apple-system,Segoe UI,Roboto,Arial,sans-serif}
 .wrap{max-width:1100px;margin:0 auto;padding:24px 16px 60px}
-header{margin-bottom:14px}
-h1{font-size:22px;margin:0}.sub{color:var(--muted);font-size:13px}
+header{margin-bottom:12px}
+h1{font-size:22px;margin:0;line-height:1.3}.sub{color:var(--muted);font-size:13px}
+.hero{display:grid;grid-template-columns:1fr auto auto;gap:14px 28px;align-items:center;background:linear-gradient(135deg,#0b5cff,#083ea8);color:#fff;border-radius:16px;padding:18px 22px;margin-bottom:14px}
+.hero.neg{background:linear-gradient(135deg,#d93025,#9c150b)}
+.hero .k{font-size:13px;opacity:.88}.hero .hv{font-size:30px;font-weight:800;line-height:1.2;white-space:nowrap}
+.hero .owe{display:inline-block;margin-top:6px;background:#fff;color:var(--red);font-weight:700;font-size:13px;padding:2px 10px;border-radius:20px;white-space:nowrap}
+.hero .hd{font-size:21px;font-weight:700;white-space:nowrap}.hero .hd.low{display:inline-block;background:#ffe08a;color:#5c3b00;border-radius:8px;padding:0 8px}.hero .hn{font-size:12px;opacity:.85}
+.btn-top{background:#fff;color:var(--accent);border:0;border-radius:12px;padding:12px 26px;font:inherit;font-size:16px;font-weight:800;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.18);white-space:nowrap}
+.hero.neg .btn-top{color:var(--red)}.btn-top.red{background:var(--red);color:#fff;box-shadow:none;padding:8px 18px;font-size:15px;margin-top:8px}
+.contact{display:flex;gap:8px;flex-wrap:wrap}.contact a{display:inline-block;border-radius:10px;padding:9px 16px;font-weight:700;text-decoration:none;font-size:14px}
+.contact .zl{background:#0068ff;color:#fff}.contact .cl{background:#fff;color:#188038;border:1px solid #9fd3b0}.hero .contact .cl{border-color:#fff}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;min-width:0}
 .card .k{color:var(--muted);font-size:13px}.card .v{font-size:21px;font-weight:700;margin-top:2px;white-space:nowrap}
-.card.big{border-color:var(--accent)}.card.big .v{color:var(--accent)}
+.card.hl{border-color:var(--accent)}.card.hl .v{color:var(--accent)}
 .neg{color:var(--red)!important}.pos{color:#188038}
 .alert{background:#fdecea;border:1px solid #f5c2bd;color:#8a1c12;border-radius:12px;padding:12px 16px;margin-bottom:14px}
 .note{color:var(--muted);font-size:13px;margin:-4px 0 14px}
 .box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
-.box h2{font-size:16px;margin:0 0 12px}
+.box h2{font-size:16px;margin:0 0 12px}.box h2 small{font-weight:400;color:var(--muted);font-size:13px}
+.box .grid{margin-bottom:8px}.box .note{margin:0}.grid.res{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
 table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:right}
 th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}th{color:var(--muted);font-weight:600;font-size:13px}
+td{white-space:nowrap}td:nth-child(2){white-space:normal}
 .tag{display:inline-block;font-size:11px;font-weight:700;padding:2px 7px;border-radius:20px;color:#fff}.tag.meta{background:var(--fb)}.tag.google{background:var(--gg)}
-.calc td{text-align:right}.calc td:first-child{text-align:left}.calc tr.total td{font-weight:700;border-top:2px solid var(--text)}
+.calc td{text-align:right}.calc td:first-child{text-align:left;white-space:normal}.calc tr.total td{font-weight:700;border-top:2px solid var(--text)}
 .scroll{overflow-x:auto}footer{color:var(--muted);font-size:12px;text-align:center;margin-top:24px}
+.nochart{color:var(--muted);text-align:center;padding:30px 10px;margin:0;background:#f7f8fb;border-radius:10px}
+.topup{border:2px solid var(--accent)}.topup[hidden]{display:none}.top-h{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}.top-h h2{margin:0}
+.x{background:none;border:1px solid var(--line);border-radius:8px;padding:4px 12px;cursor:pointer;font:inherit;font-size:13px;color:var(--muted)}
+.tabs{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}.tab{border:1px solid #cfd5e1;background:#fff;border-radius:20px;padding:6px 14px;font:inherit;font-size:14px;font-weight:600;cursor:pointer}.tab.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.pane{display:grid;grid-template-columns:240px 1fr;gap:18px;align-items:start}.pane[hidden]{display:none}
+.qr{background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px;text-align:center;min-height:120px;display:flex;align-items:center;justify-content:center}.qr img{width:100%;max-width:240px;height:auto;display:block}
+.qr .qr-msg{display:none;color:var(--muted);font-size:13px;padding:16px}.qr.qr-fail img{display:none}.qr.qr-fail .qr-msg{display:block}
+.pay{display:grid;grid-template-columns:auto 1fr;gap:8px 14px;margin:0;align-items:center}.pay dt{color:var(--muted);font-size:13px}.pay dd{margin:0;font-weight:600;word-break:break-word}
+.pay .big{font-size:20px;font-weight:800;color:var(--accent);letter-spacing:.3px}
+.cp{border:1px solid var(--accent);background:#fff;color:var(--accent);border-radius:8px;padding:3px 10px;font:inherit;font-size:12px;font-weight:700;cursor:pointer;margin-left:6px;vertical-align:middle}
+.tip{color:var(--muted);font-size:13px;margin:12px 0}
 <?php echo TNAR_Range::css(); ?>
+@media(max-width:600px){
+.wrap{padding:16px 12px 48px}h1{font-size:20px}
+.hero{grid-template-columns:1fr 1fr;padding:16px;gap:12px}.hero-main{grid-column:1/-1}.hero .hv{font-size:28px}.hero .btn-top,.hero .contact{width:100%;grid-column:1/-1}.hero .btn-top{padding:12px}
+.hero-days{grid-column:1/-1}
+.grid{grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}.card{padding:10px 12px}.card .v{font-size:17px}.card .k{font-size:12px}
+.pane{grid-template-columns:1fr}.qr img{max-width:260px}.pay .big{font-size:18px}
+table.camps thead{display:none}table.camps,table.camps tbody{display:block}
+table.camps tr{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px 10px;padding:12px 0;border-bottom:1px solid var(--line)}
+table.camps td{display:block;border:0;padding:0;text-align:left!important;white-space:nowrap;font-size:14px}
+table.camps td:nth-child(2){grid-column:1/-1;order:-1;font-weight:700;white-space:normal;font-size:15px}
+table.camps td:nth-child(6),table.camps td:nth-child(9){display:none}
+table.camps td[colspan]{grid-column:1/-1;text-align:center!important}
+table.camps td:nth-child(3)::before{content:"Chi phí"}table.camps td:nth-child(4)::before{content:"Kết quả"}table.camps td:nth-child(5)::before{content:"Giá/KQ"}
+table.camps td:nth-child(7)::before{content:"Click"}table.camps td:nth-child(8)::before{content:"CTR"}table.camps td:nth-child(1)::before{content:"Nền tảng"}
+table.camps td:not([colspan]):not(:nth-child(2))::before{display:block;font-size:11px;color:var(--muted);font-weight:400}
+}
 </style></head><body><div class="wrap">
 <header>
   <h1><?php echo esc_html($client['name']); ?></h1>
-  <div class="sub">Báo cáo chi phí quảng cáo · cập nhật <?php echo esc_html(current_time('H:i d/m/Y')); ?></div>
+  <div class="sub">Báo cáo chi phí quảng cáo · <?php echo $dt ? 'Số liệu cập nhật lúc <b>' . esc_html(date('H:i d/m', strtotime($dt))) . '</b>' : 'chưa có số liệu đồng bộ'; ?></div>
 </header>
-<?php echo TNAR_Range::picker($base, $rg, $hidden); ?>
 
-<?php if ($sum['days_left'] !== null && $sum['days_left'] < (float) $client['alert_days']) : ?>
-<div class="alert"><?php if ($sum['balance'] <= 0) : ?><b>Đã hết ngân sách:</b> số dư hiện tại <?php echo esc_html(self::money($sum['balance'])); ?><?php echo $sum['balance'] < 0 ? ' (đang thiếu ' . esc_html(self::money(-$sum['balance'])) . ')' : ''; ?>. Vui lòng chuyển khoản bổ sung để quảng cáo không bị gián đoạn.<?php else : ?><b>Sắp hết ngân sách:</b> số dư hiện tại <?php echo esc_html(self::money($sum['balance'])); ?>, ước tính chỉ còn chạy được khoảng <b><?php echo esc_html(number_format($sum['days_left'], 1, ',', '.')); ?> ngày</b>. Vui lòng chuyển khoản bổ sung để quảng cáo không bị gián đoạn.<?php endif; ?></div>
+<div class="hero<?php echo $sum['balance'] < 0 ? ' neg' : ''; ?>">
+  <div class="hero-main"><div class="k">Số dư hiện tại</div><div class="hv"><?php echo esc_html(self::money($sum['balance'])); ?></div><?php if ($sum['balance'] < 0) : ?><div class="owe">Đang thiếu <?php echo esc_html(self::money(-$sum['balance'])); ?></div><?php endif; ?></div>
+  <div class="hero-days"><div class="k">Còn chạy</div><div class="hd<?php echo $warn ? ' low' : ''; ?>"><?php echo $sum['days_left'] === null ? '—' : esc_html(number_format(max(0, $sum['days_left']), 1, ',', '.') . ' ngày'); ?></div><div class="hn"><?php echo $sum['days_left'] === null ? 'chưa có chi tiêu 7 ngày qua' : 'theo TB 7 ngày (đã gồm phí + VAT)'; ?></div></div>
+  <?php if ($top) : echo $topbtn(); elseif ($zalo || $call) : ?><div class="contact"><?php if ($zalo) : ?><a class="zl" href="https://zalo.me/<?php echo esc_attr($zalo); ?>" target="_blank" rel="noopener">Nhắn Zalo</a><?php endif; ?><?php if ($call) : ?><a class="cl" href="tel:<?php echo esc_attr($call); ?>">Gọi</a><?php endif; ?></div><?php endif; ?>
+</div>
+
+<?php if ($warn) : ?>
+<div class="alert"><?php if ($sum['balance'] <= 0) : ?><b>Đã hết ngân sách:</b> số dư hiện tại <?php echo esc_html(self::money($sum['balance'])); ?><?php echo $sum['balance'] < 0 ? ' (đang thiếu ' . esc_html(self::money(-$sum['balance'])) . ')' : ''; ?>. Vui lòng chuyển khoản bổ sung để quảng cáo không bị gián đoạn.<?php else : ?><b>Sắp hết ngân sách:</b> số dư hiện tại <?php echo esc_html(self::money($sum['balance'])); ?>, ước tính chỉ còn chạy được khoảng <b><?php echo esc_html(number_format($sum['days_left'], 1, ',', '.')); ?> ngày</b>. Vui lòng chuyển khoản bổ sung để quảng cáo không bị gián đoạn.<?php endif; ?><?php echo $top ? '<div>' . $topbtn('red') . '</div>' : ''; ?></div>
 <?php endif; ?>
+
+<?php if ($top) : ?>
+<div class="box topup" id="topup" hidden>
+  <div class="top-h"><h2>Nạp tiền quảng cáo</h2><button type="button" class="x" data-topup>Đóng</button></div>
+  <?php if (count($top['banks']) > 1) : ?><div class="tabs"><?php foreach ($top['banks'] as $k => $b) : ?><button type="button" class="tab<?php echo $k === 0 ? ' on' : ''; ?>" data-tab="<?php echo (int) $k; ?>"><?php echo esc_html($b['bank']); ?></button><?php endforeach; ?></div><?php endif; ?>
+  <?php foreach ($top['banks'] as $k => $b) : ?>
+  <div class="pane" data-pane="<?php echo (int) $k; ?>"<?php echo $k ? ' hidden' : ''; ?>>
+    <div class="qr"><img src="<?php echo esc_url($b['qr']); ?>" alt="Mã QR chuyển khoản <?php echo esc_attr($b['bank']); ?>" loading="lazy" onerror="this.parentNode.className+=' qr-fail'"><div class="qr-msg">Không tải được mã QR – vui lòng chuyển khoản theo thông tin bên cạnh.</div></div>
+    <dl class="pay">
+      <dt>Ngân hàng</dt><dd><?php echo esc_html($b['bank']); ?></dd>
+      <dt>Số tài khoản</dt><dd><span class="big"><?php echo esc_html($b['acc']); ?></span><button type="button" class="cp" data-copy="<?php echo esc_attr($b['acc']); ?>">Copy</button></dd>
+      <?php if ($b['name'] !== '') : ?><dt>Chủ tài khoản</dt><dd><?php echo esc_html($b['name']); ?></dd><?php endif; ?>
+      <dt>Nội dung CK</dt><dd><span class="big"><?php echo esc_html($top['content']); ?></span><button type="button" class="cp" data-copy="<?php echo esc_attr($top['content']); ?>">Copy</button></dd>
+      <dt>Số tiền gợi ý</dt><dd><?php if ($top['amount'] > 0) : ?><span class="big"><?php echo esc_html(self::money($top['amount'])); ?></span><button type="button" class="cp" data-copy="<?php echo esc_attr($top['amount']); ?>">Copy</button><div class="sub">đủ chạy khoảng 15 ngày theo mức chi tiêu hiện tại</div><?php else : ?>Tuỳ anh/chị<?php endif; ?></dd>
+    </dl>
+  </div>
+  <?php endforeach; ?>
+  <p class="tip">Vui lòng ghi đúng nội dung <b><?php echo esc_html($top['content']); ?></b> để tiền được cộng vào số dư nhanh nhất. Quét mã QR bằng app ngân hàng sẽ tự điền sẵn thông tin.</p>
+  <?php if ($zalo || $call) : ?><div class="contact"><?php if ($zalo) : ?><a class="zl" href="https://zalo.me/<?php echo esc_attr($zalo); ?>" target="_blank" rel="noopener">Nhắn Zalo</a><?php endif; ?><?php if ($call) : ?><a class="cl" href="tel:<?php echo esc_attr($call); ?>">Gọi <?php echo esc_html($call); ?></a><?php endif; ?></div><?php endif; ?>
+</div>
+<?php endif; ?>
+
+<?php echo TNAR_Range::picker($base, $rg, $hidden); ?>
 
 <div class="grid">
   <div class="card"><div class="k">Chi phí Facebook</div><div class="v"><?php echo esc_html(self::money($rs['fb'])); ?></div></div>
   <div class="card"><div class="k">Chi phí Google</div><div class="v"><?php echo esc_html(self::money($rs['gg'])); ?></div></div>
-  <div class="card"><div class="k">Tổng phải thu (khoảng đã chọn)</div><div class="v"><?php echo esc_html(self::money($rs['total'])); ?></div></div>
-  <div class="card"><div class="k">Khách đã chuyển (khoảng đã chọn)</div><div class="v pos"><?php echo esc_html(self::money($rs['paid'])); ?></div></div>
-  <div class="card big"><div class="k">Số dư hiện tại</div><div class="v <?php echo $sum['balance'] < 0 ? 'neg' : ''; ?>"><?php echo esc_html(self::money($sum['balance'])); ?></div></div>
-  <div class="card"><div class="k">Ước tính còn chạy được</div><div class="v <?php echo ($sum['days_left'] !== null && $sum['days_left'] < (float) $client['alert_days']) ? 'neg' : ''; ?>"><?php echo $sum['days_left'] === null ? '—' : esc_html(number_format(max(0, $sum['days_left']), 1, ',', '.') . ' ngày'); ?></div></div>
+  <div class="card hl"><div class="k">Tổng phải thu</div><div class="v"><?php echo esc_html(self::money($rs['total'])); ?></div></div>
+  <div class="card"><div class="k">Khách đã chuyển</div><div class="v pos"><?php echo esc_html(self::money($rs['paid'])); ?></div></div>
 </div>
 <?php if ($client['fee_type'] !== 'fixed' && ($client['fee_percent'] === null || $client['fee_percent'] === '') && $to >= substr($today, 0, 7) . '-01') : ?>
 <p class="note">* Mức phí dịch vụ tháng này tạm tính theo chi phí đã chạy (<?php echo esc_html((float) $s['fee_low']); ?>% nếu dưới <?php echo esc_html(self::money($s['tier_threshold'])); ?>, <?php echo esc_html((float) $s['fee_high']); ?>% nếu từ mức này trở lên) và được chốt vào cuối tháng.</p>
 <?php endif; ?>
+
+<div class="box"><h2>Kết quả <small>(<?php echo esc_html($rg['label']); ?>)</small></h2>
+<div class="grid res">
+  <div class="card"><div class="k">Tin nhắn</div><div class="v"><?php echo esc_html(self::num($res['msgs'])); ?></div></div>
+  <div class="card"><div class="k">Lead form</div><div class="v"><?php echo esc_html(self::num($res['leads'])); ?></div></div>
+  <div class="card"><div class="k">Cuộc gọi</div><div class="v"><?php echo esc_html(self::num($res['calls'])); ?></div></div>
+  <div class="card"><div class="k">Chuyển đổi Google</div><div class="v"><?php echo esc_html(self::num($res['conv'])); ?></div></div>
+  <div class="card hl"><div class="k">Tổng kết quả</div><div class="v"><?php echo esc_html(self::num($res['total'])); ?></div></div>
+  <div class="card"><div class="k">Giá mỗi kết quả</div><div class="v"><?php echo $res['total'] > 0 ? esc_html(self::money($rs['spend'] / $res['total'])) : '—'; ?></div></div>
+</div>
+<p class="note">* Số kết quả do Facebook/Google báo, có thể cập nhật trễ. Giá mỗi kết quả = chi phí quảng cáo ÷ tổng kết quả (chưa gồm phí dịch vụ, VAT).</p></div>
 
 <?php if ($row) : ?>
 <div class="box"><h2>Bảng tính <?php echo esc_html(mb_strtolower($vn_month($mo))); ?></h2>
@@ -163,23 +294,29 @@ th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}th
 </div>
 <?php endif; ?>
 
-<div class="box"><h2><?php echo $by_month ? 'Chi tiêu theo tháng' : 'Chi tiêu theo ngày'; ?></h2><div style="position:relative;height:300px"><canvas id="chart"></canvas></div></div>
+<div class="box"><h2><?php echo $by_month ? 'Chi tiêu theo tháng' : 'Chi tiêu theo ngày'; ?></h2><div id="chartbox" style="position:relative;height:300px"><canvas id="chart"></canvas></div></div>
 
-<div class="box"><h2>Chi tiết chiến dịch</h2><div class="scroll"><table>
-<tr><th>Nền tảng</th><th>Chiến dịch</th><th>Chi phí</th><th>Hiển thị</th><th>Click</th><th>CTR</th><th>CPC</th></tr>
-<?php if (!$camps) : ?><tr><td colspan="7" style="text-align:center;color:#6b7385">Chưa có dữ liệu</td></tr><?php endif; ?>
+<div class="box"><h2>Chi tiết chiến dịch</h2><div class="scroll"><table class="camps">
+<thead><tr><th>Nền tảng</th><th>Chiến dịch</th><th>Chi phí</th><th>Kết quả</th><th>Giá/KQ</th><th>Hiển thị</th><th>Click</th><th>CTR</th><th>CPC</th></tr></thead><tbody>
+<?php if (!$camps) : ?><tr><td colspan="9" style="text-align:center;color:#6b7385">Chưa có dữ liệu</td></tr><?php endif; ?>
 <?php foreach ($camps as $c) :
     $ctr = $c['impressions'] > 0 ? $c['clicks'] / $c['impressions'] * 100 : 0;
-    $cpc = $c['clicks'] > 0 ? $c['spend'] / $c['clicks'] : 0; ?>
+    $cpc = $c['clicks'] > 0 ? $c['spend'] / $c['clicks'] : 0;
+    $kq  = TNAR_DB::result_total($c);
+    $kq_title = $c['platform'] === 'meta'
+        ? 'Tin nhắn ' . self::num($c['msgs']) . ' · Lead ' . self::num($c['leads']) . ' · Gọi ' . self::num($c['calls'])
+        : 'Chuyển đổi ' . self::num($c['conv']) . ' · Gọi ' . self::num($c['calls']); ?>
 <tr><td><span class="tag <?php echo esc_attr($c['platform']); ?>"><?php echo $c['platform'] === 'meta' ? 'Facebook' : 'Google'; ?></span></td>
 <td><?php echo esc_html($c['campaign_name'] ?: $c['campaign_id']); ?></td>
 <td><?php echo esc_html(self::money($c['spend'])); ?></td>
+<td title="<?php echo esc_attr($kq_title); ?>"><?php echo $kq > 0 ? esc_html(self::num($kq)) : '—'; ?></td>
+<td><?php echo $kq > 0 ? esc_html(self::money($c['spend'] / $kq)) : '—'; ?></td>
 <td><?php echo esc_html(number_format($c['impressions'], 0, ',', '.')); ?></td>
 <td><?php echo esc_html(number_format($c['clicks'], 0, ',', '.')); ?></td>
 <td><?php echo esc_html(number_format($ctr, 2, ',', '.')); ?>%</td>
 <td><?php echo $c['clicks'] > 0 ? esc_html(self::money($cpc)) : '—'; ?></td></tr>
 <?php endforeach; ?>
-</table></div></div>
+</tbody></table></div></div>
 
 <div class="box"><h2>Tiền đã chuyển trong khoảng đã chọn</h2><table>
 <tr><th>Ngày</th><th>Ghi chú</th><th>Số tiền</th></tr>
@@ -191,10 +328,28 @@ th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}th
 
 <footer>Số liệu lấy tự động từ Facebook Ads và Google Ads, cập nhật mỗi giờ. Số của ngày hôm nay có thể thay đổi đến hết ngày.<br><?php echo esc_html(get_bloginfo('name')); ?></footer>
 </div>
+<script>
+(function(){
+  function copy(t,b){
+    var done=function(){var o=b.getAttribute('data-label')||b.textContent;b.setAttribute('data-label',o);b.textContent='Đã copy';setTimeout(function(){b.textContent=o},1500)};
+    var fb=function(){var a=document.createElement('textarea');a.value=t;a.setAttribute('readonly','');a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();var ok=false;try{ok=document.execCommand('copy')}catch(e){}document.body.removeChild(a);if(ok)done();else window.prompt('Sao chép:',t)};
+    if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(done,fb)}else fb();
+  }
+  var panel=document.getElementById('topup');
+  document.addEventListener('click',function(e){
+    var el=e.target.closest?e.target.closest('[data-topup],[data-copy],[data-tab]'):null; if(!el) return;
+    if(el.hasAttribute('data-copy')){copy(el.getAttribute('data-copy'),el);return;}
+    if(el.hasAttribute('data-tab')){var k=el.getAttribute('data-tab');
+      [].forEach.call(document.querySelectorAll('[data-tab]'),function(x){x.classList.toggle('on',x===el)});
+      [].forEach.call(document.querySelectorAll('[data-pane]'),function(x){x.hidden=x.getAttribute('data-pane')!==k});return;}
+    if(panel){var open=panel.hidden;panel.hidden=!open;if(open)panel.scrollIntoView({behavior:'smooth',block:'start'});}
+  });
+})();
+</script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
 (function(){
-  if(!window.Chart) return;
+  if(!window.Chart){var b=document.getElementById('chartbox');b.style.height='auto';b.innerHTML='<p class="nochart">Không tải được biểu đồ (mạng chậm hoặc bị chặn). Số liệu chi tiết xem ở các bảng bên dưới – tải lại trang để thử lại.</p>';return;}
   var fmt=function(v){return Number(v).toLocaleString('vi-VN')+' đ'};
   new Chart(document.getElementById('chart'),{type:'bar',
     data:{labels:<?php echo wp_json_encode($labels); ?>,datasets:[

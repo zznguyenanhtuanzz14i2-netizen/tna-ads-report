@@ -91,10 +91,15 @@ class TNAR_Range {
             $url = add_query_arg(array_merge($hidden, array('p' => $k)), $base);
             $out .= '<a class="rng-btn' . ($r['preset'] === $k ? ' on' : '') . '" href="' . esc_url($url) . '">' . esc_html($label) . '</a>';
         }
-        $out .= '</div><div class="rng-forms">';
-        $out .= '<form method="get" action="' . esc_url($base) . '" class="rng-f">' . $h . '<span>Từ ngày</span><input type="date" name="from" value="' . esc_attr($r['from']) . '" required><span>đến</span><input type="date" name="to" value="' . esc_attr($r['to']) . '" required><button class="rng-go' . ($r['preset'] === 'custom' ? ' on' : '') . '">Xem</button></form>';
+        $custom = in_array($r['preset'], array('custom', 'months'), true);
+        $dl = function ($d) { return '<span class="rng-dl">' . esc_html(date('d/m/Y', strtotime($d))) . '</span>'; };
+        // Điện thoại: chỉ hiện nút có sẵn, "Tuỳ chọn" gập lại; máy tính: luôn mở (JS bên dưới)
+        $out .= '</div><details class="rng-more"' . ($custom ? ' open' : '') . '><summary>Tuỳ chọn ngày/tháng</summary><div class="rng-forms">';
+        $out .= '<form method="get" action="' . esc_url($base) . '" class="rng-f">' . $h . '<span>Từ ngày</span><label class="rng-d"><input type="date" name="from" value="' . esc_attr($r['from']) . '" required>' . $dl($r['from']) . '</label><span>đến</span><label class="rng-d"><input type="date" name="to" value="' . esc_attr($r['to']) . '" required>' . $dl($r['to']) . '</label><button class="rng-go' . ($r['preset'] === 'custom' ? ' on' : '') . '">Xem</button></form>';
         $out .= '<form method="get" action="' . esc_url($base) . '" class="rng-f">' . $h . '<span>Từ tháng</span><input type="month" name="m1" value="' . esc_attr(substr($r['from'], 0, 7)) . '" required><span>đến</span><input type="month" name="m2" value="' . esc_attr(substr($r['to'], 0, 7)) . '" required><button class="rng-go' . ($r['preset'] === 'months' ? ' on' : '') . '">Xem</button></form>';
-        $out .= '</div><div class="rng-label">Đang xem: <b>' . esc_html($r['label']) . '</b></div></div>';
+        $out .= '</div></details><div class="rng-label">Đang xem: <b>' . esc_html($r['label']) . '</b></div></div>';
+        $out .= '<script>(function(){var d=document.querySelectorAll(".rng-more");if(window.innerWidth>600)for(var i=0;i<d.length;i++)d[i].open=true;'
+            . 'var x=document.querySelectorAll(".rng-d input");for(var j=0;j<x.length;j++)x[j].addEventListener("change",function(){var v=this.value.split("-");if(v.length===3)this.nextElementSibling.textContent=v[2]+"/"+v[1]+"/"+v[0];});})();</script>';
         return $out;
     }
 
@@ -105,6 +110,10 @@ class TNAR_Range {
 .rng-forms{display:flex;flex-wrap:wrap;gap:10px 24px}.rng-f{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px;color:#6b7385}
 .rng-f input{font:inherit;font-size:13px;padding:5px 8px;border:1px solid #cfd5e1;border-radius:8px;color:#1d2433}
 .rng-go{padding:6px 14px;border:1px solid #0b5cff;border-radius:8px;background:#fff;color:#0b5cff;font-weight:600;cursor:pointer;font-size:13px}.rng-go.on,.rng-go:hover{background:#0b5cff;color:#fff}
-.rng-label{margin-top:8px;font-size:13px;color:#6b7385}';
+.rng-label{margin-top:8px;font-size:13px;color:#6b7385}
+.rng-more>summary{cursor:pointer;font-size:13px;color:#0b5cff;font-weight:600;list-style:none;display:none}.rng-more>summary::-webkit-details-marker{display:none}
+.rng-d{display:inline-flex;align-items:center;gap:6px}.rng-dl{font-size:12px;color:#1d2433;font-weight:600;white-space:nowrap}
+@media(max-width:600px){.rng{padding:10px 12px}.rng-presets{margin-bottom:6px}.rng-btn{padding:6px 10px}.rng-more>summary{display:block;padding:4px 0}.rng-more>summary:before{content:"▸ "}.rng-more[open]>summary:before{content:"▾ "}
+.rng-forms{flex-direction:column;gap:10px;margin-top:6px}.rng-f input{max-width:150px}}';
     }
 }

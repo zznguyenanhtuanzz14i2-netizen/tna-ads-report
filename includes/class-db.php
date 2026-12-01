@@ -30,6 +30,7 @@ class TNAR_DB {
             token varchar(40) NOT NULL,
             active tinyint(1) NOT NULL DEFAULT 1,
             last_alert date NULL,
+            pay_bank tinyint(1) NOT NULL DEFAULT 0,
             created_at datetime NOT NULL,
             PRIMARY KEY  (id),
             UNIQUE KEY token (token)
@@ -65,6 +66,10 @@ class TNAR_DB {
             spend decimal(16,2) NOT NULL DEFAULT 0,
             impressions bigint(20) NOT NULL DEFAULT 0,
             clicks bigint(20) NOT NULL DEFAULT 0,
+            msgs bigint(20) NOT NULL DEFAULT 0,
+            leads bigint(20) NOT NULL DEFAULT 0,
+            calls bigint(20) NOT NULL DEFAULT 0,
+            conv decimal(12,2) NOT NULL DEFAULT 0,
             client_id bigint(20) NOT NULL DEFAULT 0,
             PRIMARY KEY  (id),
             UNIQUE KEY uniq_row (platform,account_id,day,campaign_id),
@@ -99,8 +104,42 @@ class TNAR_DB {
             KEY client_date (client_id,pay_date)
         ) $cs;");
 
+        // 1.4.0: giao dịch ngân hàng nhận từ SePay (src = sepay) hoặc dán sao kê (src = paste, chống trùng bằng dedupe_key)
+        dbDelta("CREATE TABLE " . self::t('bank_tx') . " (
+            id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+            sepay_id varchar(64) NOT NULL,
+            gateway varchar(50) NULL,
+            account varchar(40) NULL,
+            tx_time datetime NOT NULL,
+            amount bigint(20) NOT NULL DEFAULT 0,
+            content text NULL,
+            reference varchar(100) NULL,
+            status varchar(10) NOT NULL DEFAULT 'pending',
+            client_id bigint(20) NOT NULL DEFAULT 0,
+            payment_id bigint(20) NOT NULL DEFAULT 0,
+            src varchar(10) NOT NULL DEFAULT 'sepay',
+            dedupe_key varchar(64) NULL,
+            created_at datetime NOT NULL,
+            PRIMARY KEY  (id),
+            UNIQUE KEY sepay_id (sepay_id),
+            UNIQUE KEY dedupe_key (dedupe_key),
+            KEY status (status),
+            KEY payment_id (payment_id)
+        ) $cs;");
+
         $prev = get_option('tnar_db_version');
         update_option('tnar_db_version', TNAR_VERSION);
+
+        // 1.4.0: khoá webhook SePay tự sinh; mốc đồng bộ Facebook lấy từ lần đồng bộ TK gần nhất (tránh báo "dữ liệu cũ" nhầm ngay sau khi nâng cấp)
+        $st = get_option('tnar_settings', array());
+        if (is_array($st) && empty($st['sepay_key'])) {
+            $st['sepay_key'] = wp_generate_password(32, false, false);
+            update_option('tnar_settings', $st);
+        }
+        if (!get_option('tnar_meta_ok')) {
+            $last = $wpdb->get_var("SELECT MAX(last_sync) FROM " . self::t('seen') . " WHERE platform = 'meta'");
+            if ($last) update_option('tnar_meta_ok', $last, false);
+        }
 
         // 1.3.4: chi tiêu lưu số nguyên VNĐ → làm tròn dữ liệu cũ (ROUND chạy được trên MySQL và SQLite)
         if ($prev && version_compare($prev, '1.3.4', '<')) {
@@ -249,6 +288,10 @@ class TNAR_DB {
                 'spend'         => round((float) $r['spend']), // số nguyên VNĐ (khớp sổ cái & khoảng ngày)
                 'impressions'   => (int) $r['impressions'],
                 'clicks'        => (int) $r['clicks'],
+                'msgs'          => max(0, (int) ($r['msgs'] ?? 0)),
+                'leads'         => max(0, (int) ($r['leads'] ?? 0)),
+                'calls'         => max(0, (int) ($r['calls'] ?? 0)),
+                'conv'          => max(0, round((float) ($r['conv'] ?? 0), 2)),
                 'client_id'     => (int) ($owner[$cid] ?? 0),
             ));
             if ($ok) $n++;
@@ -270,10 +313,10 @@ class TNAR_DB {
     }
 
     /** Tách tên thành các cụm chữ/số, bỏ dấu, viết hoa: "[KiaQB] Lead – Sorento" -> KIAQB, LEAD, SORENTO */
-    public static function tokens($text) {
+    public static function tokens($text, $unique = true) {
         $text = strtoupper(remove_accents((string) $text));
         $parts = preg_split('/[^A-Z0-9]+/', $text, -1, PREG_SPLIT_NO_EMPTY);
-        return array_values(array_unique($parts));
+        return $unique ? array_values(array_unique($parts)) : $parts; // $unique = false: giữ thứ tự + lặp (đối soát "NAP MÃ")
     }
 
     /**
@@ -458,8 +501,38 @@ class TNAR_DB {
 
     public static function campaigns($client_id, $from, $to) {
         global $wpdb;
-        $sql = $wpdb->prepare("SELECT s.platform, s.account_id, s.campaign_id, MAX(s.campaign_name) AS campaign_name, SUM(s.spend) AS spend, SUM(s.impressions) AS impressions, SUM(s.clicks) AS clicks FROM " . self::t('spend') . " s WHERE s.client_id = %d AND s.day BETWEEN %s AND %s GROUP BY s.platform, s.account_id, s.campaign_id HAVING SUM(s.spend) > 0 OR SUM(s.impressions) > 0 ORDER BY SUM(s.spend) DESC", $client_id, $from, $to);
+        $sql = $wpdb->prepare("SELECT s.platform, s.account_id, s.campaign_id, MAX(s.campaign_name) AS campaign_name, SUM(s.spend) AS spend, SUM(s.impressions) AS impressions, SUM(s.clicks) AS clicks, SUM(s.msgs) AS msgs, SUM(s.leads) AS leads, SUM(s.calls) AS calls, SUM(s.conv) AS conv FROM " . self::t('spend') . " s WHERE s.client_id = %d AND s.day BETWEEN %s AND %s GROUP BY s.platform, s.account_id, s.campaign_id HAVING SUM(s.spend) > 0 OR SUM(s.impressions) > 0 ORDER BY SUM(s.spend) DESC", $client_id, $from, $to);
         return $wpdb->get_results($sql, ARRAY_A) ?: array();
+    }
+
+    /** Kết quả quảng cáo (tin nhắn, lead, cuộc gọi, chuyển đổi Google) trong khoảng ngày */
+    public static function results($client_id, $from, $to) {
+        global $wpdb;
+        $r = $wpdb->get_row($wpdb->prepare("SELECT COALESCE(SUM(msgs),0) AS msgs, COALESCE(SUM(leads),0) AS leads, COALESCE(SUM(calls),0) AS calls, COALESCE(SUM(conv),0) AS conv FROM " . self::t('spend') . " WHERE client_id = %d AND day BETWEEN %s AND %s", $client_id, $from, $to), ARRAY_A) ?: array();
+        $out = array('msgs' => (int) ($r['msgs'] ?? 0), 'leads' => (int) ($r['leads'] ?? 0), 'calls' => (int) ($r['calls'] ?? 0), 'conv' => (float) ($r['conv'] ?? 0));
+        $out['total'] = self::result_total($out);
+        return $out;
+    }
+
+    /** Tổng kết quả = tin nhắn + lead + cuộc gọi + chuyển đổi Google */
+    public static function result_total($r) {
+        return (int) ($r['msgs'] ?? 0) + (int) ($r['leads'] ?? 0) + (int) ($r['calls'] ?? 0) + (float) ($r['conv'] ?? 0);
+    }
+
+    /**
+     * Thời điểm đồng bộ thật gần nhất (giờ WP, 'Y-m-d H:i:s') của số liệu khách: mỗi nền tảng khách có chi tiêu 30 ngày qua
+     * lấy lần đồng bộ mới nhất của các TK đó; nhiều nền tảng thì lấy mốc CŨ hơn (số liệu chắc chắn mới tới lúc đó). null = chưa có.
+     */
+    public static function data_time($client_id) {
+        global $wpdb;
+        $since = date('Y-m-d', strtotime(current_time('Y-m-d') . ' -30 day'));
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT se.platform, MAX(se.last_sync) AS t FROM " . self::t('seen') . " se JOIN (SELECT DISTINCT platform, account_id FROM " . self::t('spend') . " WHERE client_id = %d AND day >= %s AND spend > 0) x ON x.platform = se.platform AND x.account_id = se.account_id GROUP BY se.platform", $client_id, $since), ARRAY_A) ?: array();
+        $min = null;
+        foreach ($rows as $r) {
+            if (empty($r['t'])) continue;
+            if ($min === null || $r['t'] < $min) $min = $r['t'];
+        }
+        return $min;
     }
 
     public static function spend_between($client_id, $from, $to) {
@@ -477,6 +550,54 @@ class TNAR_DB {
         $out = array();
         foreach ($rows as $r) $out[$r['mo']] = (float) $r['amt'];
         return $out;
+    }
+
+    /* ---------- Giao dịch ngân hàng (SePay) ---------- */
+
+    public static function bank_tx($status, $limit = 100) {
+        global $wpdb;
+        return $wpdb->get_results($wpdb->prepare("SELECT * FROM " . self::t('bank_tx') . " WHERE status = %s ORDER BY tx_time DESC, id DESC LIMIT %d", $status, $limit), ARRAY_A) ?: array();
+    }
+
+    public static function bank_tx_count($status) {
+        global $wpdb;
+        return (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM " . self::t('bank_tx') . " WHERE status = %s", $status));
+    }
+
+    /**
+     * Khoản tiền có thể trùng (cùng ngày, cùng số tiền), bất kỳ nguồn: nhập tay, SePay, sao kê.
+     * $client_id > 0: chỉ xét khách đó; 0: mọi khách. Kèm giao dịch SePay đang chờ duyệt cùng ngày + số tiền (chưa thành khoản tiền
+     * nhưng duyệt sau sẽ thành trùng). $exclude_tx: bỏ qua chính giao dịch đang xét.
+     * @return array ['payments' => [[id, client_id, client_name, note], ...], 'pending' => số giao dịch chờ duyệt]
+     */
+    public static function similar_money($client_id, $date, $amount, $exclude_tx = 0) {
+        global $wpdb;
+        $p = self::t('payments'); $c = self::t('clients'); $b = self::t('bank_tx');
+        $sql = "SELECT p.id, p.client_id, c.name AS client_name, p.note FROM $p p LEFT JOIN $c c ON c.id = p.client_id WHERE p.pay_date = %s AND p.amount = %d";
+        $args = array($date, (int) $amount);
+        if ((int) $client_id > 0) { $sql .= " AND p.client_id = %d"; $args[] = (int) $client_id; }
+        if ((int) $exclude_tx > 0) { $sql .= " AND p.id NOT IN (SELECT payment_id FROM $b WHERE id = %d)"; $args[] = (int) $exclude_tx; }
+        $pays = $wpdb->get_results($wpdb->prepare($sql . " ORDER BY p.id LIMIT 5", $args), ARRAY_A) ?: array();
+        $pend = (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM $b WHERE status = 'pending' AND amount = %d AND tx_time >= %s AND tx_time <= %s AND id <> %d", (int) $amount, $date . ' 00:00:00', $date . ' 23:59:59', (int) $exclude_tx));
+        return array('payments' => $pays, 'pending' => $pend);
+    }
+
+    /** Bảng mã → khách để đối soát nội dung CK: mã trong ô "Mã khách" của mọi khách + KH{id} */
+    public static function pay_codes() {
+        $map = array();
+        foreach (self::clients() as $c) {
+            $id = (int) $c['id'];
+            foreach (self::parse_codes($c['codes']) as $code) $map[$code][] = $id;
+            $map['KH' . $id][] = $id;
+        }
+        foreach ($map as $k => $v) $map[$k] = array_values(array_unique($v));
+        return $map;
+    }
+
+    /** Mã dùng trong nội dung CK của khách: mã đầu tiên, chưa có mã thì KH{id} */
+    public static function pay_code($client) {
+        $codes = self::parse_codes($client['codes'] ?? '');
+        return $codes ? $codes[0] : 'KH' . (int) $client['id'];
     }
 
     public static function payments($client_id = null, $from = null, $to = null, $limit = 200) {

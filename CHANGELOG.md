@@ -1,5 +1,14 @@
 # Lịch sử phiên bản
 
+## 1.4.0
+- Trang khách: nút Nạp tiền với mã QR VietQR (2 tài khoản nhận, số tiền gợi ý đủ chạy 15 ngày, nội dung "NAP <MÃ>"), nút Zalo/Gọi, thời điểm cập nhật số liệu.
+- Kết quả quảng cáo: tin nhắn, lead, cuộc gọi (Facebook), chuyển đổi, cuộc gọi (Google) và giá mỗi kết quả. Cần dán lại Google Ads Script mới.
+- Ghi tiền tự động qua webhook SePay (/wp-json/tnar/v1/sepay), có hàng Chờ duyệt.
+- Dán sao kê ngân hàng (VIB, VPBank...) để ghi tiền nhanh; chống ghi trùng và cảnh báo "Có thể trùng".
+- Băng đỏ + email khi dữ liệu Facebook/Google cũ quá 3 giờ.
+- Nút Copy tin nhắc nạp tiền; giao diện điện thoại gọn hơn.
+- Sửa 8 lỗi do bot kiểm tra phát hiện (đọc nhầm số dư thành số tiền, lỗi UTF-8, bấm ghi 2 lần, webhook lỗi không gửi lại...).
+
 ## 1.3.4
 - VAT 10% chỉ tính trên chi phí quảng cáo (FB + Google), không tính trên phí dịch vụ.
 - Sửa 13 lỗi do bot kiểm tra phát hiện: cảnh báo sai với khách bắt đầu ở tương lai; báo cáo khách lệch số khi chọn khoảng trước ngày bắt đầu; làm tròn chi phí về số nguyên để bậc phí khớp giữa các trang; cộng dồn khoảng ngày khớp cả tháng; không gửi 2 email/ngày; không cộng tiền nạp ngày tương lai; báo lỗi mã khách có ký tự đặc biệt; cho phép phí 0%; đọc số tiền có phần thập phân; khách tạm tắt không 'nuốt' chiến dịch; từ chối ngày không tồn tại; so khớp link báo cáo phân biệt hoa thường.
