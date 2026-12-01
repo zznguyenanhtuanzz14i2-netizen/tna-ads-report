@@ -10,5 +10,5 @@ Plugin WordPress báo cáo chi phí quảng cáo Facebook Ads + Google Ads cho t
 ## Ra phiên bản mới
 1. Sửa số phiên bản ở 2 chỗ trong `tna-ads-report.php` (dòng `Version:` và `TNAR_VERSION`).
 2. Thêm mục mới vào `CHANGELOG.md`.
-3. Commit, tạo tag `vX.Y.Z` và push → GitHub Actions tự đóng gói `tna-ads-report.zip` và tạo Release.
+3. Commit và push lên `main` → GitHub Actions tự đóng gói `tna-ads-report.zip` và tạo Release `vX.Y.Z` (nếu chưa có).
 4. Các website cài plugin tự thấy bản mới và tự cập nhật (nếu bật "Tự động cập nhật").

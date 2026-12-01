@@ -1,9 +1,11 @@
-# Đẩy tag dạng v1.2.3 → tự đóng gói tna-ads-report.zip và tạo Release.
+# Mỗi lần push lên main: đọc số phiên bản trong tna-ads-report.php.
+# Nếu chưa có Release vX.Y.Z → đóng gói tna-ads-report.zip và tạo Release (kèm tag).
 # Website (plugin) đọc Release mới nhất để tự cập nhật.
 name: Release
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -11,23 +13,34 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Kiểm tra số phiên bản khớp tag
+      - name: Đọc phiên bản
+        id: v
         run: |
-          TAG="${GITHUB_REF_NAME#v}"
           HEAD_VER=$(grep -m1 "Version:" tna-ads-report.php | sed 's/.*Version:[[:space:]]*//' | tr -d '\r ')
           CONST_VER=$(grep -m1 "TNAR_VERSION'," tna-ads-report.php | sed "s/.*'TNAR_VERSION', '\([^']*\)'.*/\1/")
-          echo "tag=$TAG header=$HEAD_VER const=$CONST_VER"
-          test "$TAG" = "$HEAD_VER" && test "$TAG" = "$CONST_VER"
+          echo "header=$HEAD_VER const=$CONST_VER"
+          test "$HEAD_VER" = "$CONST_VER"
+          echo "ver=$HEAD_VER" >> "$GITHUB_OUTPUT"
+      - name: Đã có Release chưa?
+        id: chk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${{ steps.v.outputs.ver }}" >/dev/null 2>&1; then echo "exists=1" >> "$GITHUB_OUTPUT"; else echo "exists=0" >> "$GITHUB_OUTPUT"; fi
       - name: Kiểm tra cú pháp PHP
+        if: steps.chk.outputs.exists == '0'
         run: for f in tna-ads-report.php includes/*.php; do php -l "$f"; done
       - name: Đóng gói zip
+        if: steps.chk.outputs.exists == '0'
         run: |
           mkdir -p build/tna-ads-report
           cp -r tna-ads-report.php includes google-ads-script.js HUONG-DAN.md build/tna-ads-report/
           cd build && zip -qr ../tna-ads-report.zip tna-ads-report
       - name: Tạo Release
+        if: steps.chk.outputs.exists == '0'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          NOTES=$(awk -v v="## ${GITHUB_REF_NAME#v}" '$0==v{f=1;next} /^## /{f=0} f' CHANGELOG.md)
-          gh release create "$GITHUB_REF_NAME" tna-ads-report.zip --title "$GITHUB_REF_NAME" --notes "${NOTES:-Bản $GITHUB_REF_NAME}"
+          V="${{ steps.v.outputs.ver }}"
+          NOTES=$(awk -v v="## $V" '$0==v{f=1;next} /^## /{f=0} f' CHANGELOG.md)
+          gh release create "v$V" tna-ads-report.zip --target "$GITHUB_SHA" --title "v$V" --notes "${NOTES:-Bản $V}" --latest
