@@ -387,6 +387,30 @@ class TNAR_DB {
         return $out;
     }
 
+    /** Chi tiêu theo tháng nhưng chỉ tính các ngày nằm trong khoảng */
+    public static function spend_by_month_between($client_id, $from, $to) {
+        global $wpdb;
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT DATE_FORMAT(s.day, '%%Y-%%m') AS mo, SUM(s.spend) AS spend FROM " . self::t('spend') . " s WHERE s.client_id = %d AND s.day BETWEEN %s AND %s GROUP BY mo", $client_id, $from, $to), ARRAY_A) ?: array();
+        $out = array();
+        foreach ($rows as $r) $out[$r['mo']] = (float) $r['spend'];
+        return $out;
+    }
+
+    public static function paid_between($client_id, $from, $to) {
+        global $wpdb;
+        return (float) $wpdb->get_var($wpdb->prepare("SELECT COALESCE(SUM(amount),0) FROM " . self::t('payments') . " WHERE client_id = %d AND pay_date BETWEEN %s AND %s", $client_id, $from, $to));
+    }
+
+    /** Tiền của khách trong khoảng ngày + chi phí từng nền tảng */
+    public static function range_summary($client, $from, $to) {
+        $c = TNAR_Calc::range_charge($client, self::spend_by_month_between($client['id'], $from, $to), self::spend_by_month($client['id']), tnar_settings());
+        $c['paid'] = (int) round(self::paid_between($client['id'], max($from, $client['start_month'] . '-01'), $to));
+        $fb = 0; $gg = 0;
+        foreach (self::daily($client['id'], max($from, $client['start_month'] . '-01'), $to) as $r) { if ($r['platform'] === 'meta') $fb += $r['spend']; else $gg += $r['spend']; }
+        $c['fb'] = $fb; $c['gg'] = $gg;
+        return $c;
+    }
+
     /** Chi tiêu theo ngày + nền tảng trong khoảng ngày */
     public static function daily($client_id, $from, $to) {
         global $wpdb;

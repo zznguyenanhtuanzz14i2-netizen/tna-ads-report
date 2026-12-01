@@ -1,5 +1,10 @@
 # Lịch sử phiên bản
 
+## 1.3.0
+- Chọn khoảng ngày trên Tổng quan và trang báo cáo của khách: Hôm nay, Hôm qua, 7/30 ngày qua, Tháng này, Tháng trước, từ ngày → đến ngày, từ tháng → đến tháng.
+- Phí cố định trong khoảng lẻ: cộng trọn phí của mỗi tháng có chi tiêu trong khoảng; phí % xét bậc theo cả tháng.
+- Biểu đồ tự chuyển sang theo tháng khi khoảng dài hơn 3 tháng.
+
 ## 1.2.1
 - Tự đặt lại lịch đồng bộ mỗi giờ nếu bị mất (xảy ra khi cập nhật bằng cách tải đè plugin).
 

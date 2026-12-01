@@ -1,4 +1,4 @@
-# Hướng dẫn cài đặt TNA Ads Report (bản 1.2)
+# Hướng dẫn cài đặt TNA Ads Report (bản 1.3)
 
 ## 1. Cài / cập nhật plugin
 - Lần đầu: WordPress → Plugin → Cài mới → Tải plugin lên → chọn `tna-ads-report.zip` → Kích hoạt.
@@ -32,11 +32,17 @@
 
 Chiến dịch chưa gán vẫn tốn tiền nhưng chưa tính cho ai → Tổng quan hiện cảnh báo đỏ, tab Tài khoản & chiến dịch có số đỏ. Đổi mã/gán lại thì mọi tháng được tính lại ngay.
 
-## 6. Hằng ngày
+## 6. Xem theo khoảng ngày
+- Trang **Tổng quan** và **link báo cáo của khách** đều có thanh chọn: Hôm nay, Hôm qua, 7 ngày qua, 30 ngày qua, Tháng này, Tháng trước, **Từ ngày → đến ngày**, **Từ tháng → đến tháng**.
+- Chi phí, phí, VAT, phải thu, đã chuyển tính theo khoảng chọn. **Số dư hiện tại** và **Còn chạy** luôn tính tới hôm nay.
+- Phí cố định: tháng nào có chi tiêu nằm trong khoảng chọn thì cộng **trọn phí tháng** đó. Phí %: mức % xét theo chi phí cả tháng.
+- Khi chọn trọn 1 tháng, báo cáo khách hiện thêm bảng số dư đầu tháng → cuối tháng.
+
+## 7. Hằng ngày
 - **Tiền khách chuyển** → chọn khách, ngày, số tiền (gõ `5000000` tự thành `5.000.000`) → Thêm. Nhập số âm nếu hoàn/điều chỉnh.
 - **Tổng quan** → **Copy link** báo cáo gửi khách qua Zalo.
 
-## 7. Cron thật trên hosting (nên làm)
+## 8. Cron thật trên hosting (nên làm)
 cPanel → **Cron Jobs** → mỗi 15 phút:
 ```
 wget -q -O - https://dichvuquangcaooto.online/wp-cron.php?doing_wp_cron >/dev/null 2>&1

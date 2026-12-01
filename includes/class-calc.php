@@ -87,6 +87,35 @@ class TNAR_Calc {
     }
 
     /**
+     * Tính tiền cho một khoảng ngày bất kỳ.
+     * - Phí cố định: tháng nào có chi tiêu NẰM TRONG khoảng → cộng trọn phí tháng đó.
+     * - Phí %: mức % xét theo chi phí CẢ THÁNG, nhân với phần chi phí nằm trong khoảng.
+     * - Tháng trước tháng bắt đầu tính của khách: bỏ qua.
+     * @param array $range_by_month ['YYYY-MM' => chi phí trong khoảng]
+     * @param array $full_by_month  ['YYYY-MM' => chi phí cả tháng]
+     */
+    public static function range_charge($client, $range_by_month, $full_by_month, $s) {
+        $spend = 0; $fee = 0; $rates = array();
+        foreach ($range_by_month as $mo => $sp) {
+            if ($mo < $client['start_month']) continue;
+            $sp = (float) $sp;
+            $spend += $sp;
+            if (($client['fee_type'] ?? 'percent') === 'fixed') {
+                if ($sp > 0) $fee += (float) $client['fee_fixed'];
+            } else {
+                $rate = self::fee_rate((float) ($full_by_month[$mo] ?? $sp), $client, $s);
+                $rates[] = $rate;
+                $fee += $sp * $rate / 100;
+            }
+        }
+        $spend = (int) round($spend);
+        $fee = (int) round($fee);
+        $vat = (int) round(($spend + $fee) * (float) $s['vat_rate'] / 100);
+        $rates = array_values(array_unique($rates));
+        return array('spend' => $spend, 'fee' => $fee, 'vat' => $vat, 'total' => $spend + $fee + $vat, 'rates' => $rates);
+    }
+
+    /**
      * Tiền bị trừ mỗi ngày (đã gồm phí + VAT) dựa trên chi tiêu trung bình/ngày.
      * Phí cố định đã trừ trọn trong tháng nên không cộng vào mức trừ hằng ngày.
      */
