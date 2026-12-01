@@ -2,15 +2,16 @@
 /**
  * Plugin Name: TNA Ads Report – Báo cáo chi phí quảng cáo
  * Description: Báo cáo chi phí Facebook Ads + Google Ads cho từng khách: chi phí, phí dịch vụ, VAT, tiền khách chuyển, số dư chốt theo tháng, cảnh báo sắp hết ngân sách qua email.
- * Version: 1.1.0
+ * Version: 1.2.0
  * Author: Tuấn Nguyễn Ads
  * Text Domain: tna-ads-report
  * Requires PHP: 7.4
+ * Update URI: https://github.com/zznguyenanhtuanzz14i2-netizen/tna-ads-report
  */
 
 if (!defined('ABSPATH')) exit;
 
-define('TNAR_VERSION', '1.1.0');
+define('TNAR_VERSION', '1.2.0');
 define('TNAR_FILE', __FILE__);
 define('TNAR_DIR', plugin_dir_path(__FILE__));
 define('TNAR_URL', plugin_dir_url(__FILE__));
@@ -24,6 +25,7 @@ require_once TNAR_DIR . 'includes/class-report.php';
 require_once TNAR_DIR . 'includes/class-service.php';
 require_once TNAR_DIR . 'includes/class-front.php';
 require_once TNAR_DIR . 'includes/class-admin.php';
+require_once TNAR_DIR . 'includes/class-updater.php';
 
 /** Cài đặt mặc định */
 function tnar_defaults() {
@@ -41,6 +43,7 @@ function tnar_defaults() {
         'alert_hour_from'=> 8,
         'alert_hour_to'  => 20,
         'report_slug'    => 'bao-cao',
+        'auto_update'    => 1,
     );
 }
 
@@ -90,6 +93,7 @@ add_action('init', function () {
     }
 }, 99);
 
+TNAR_Updater::init();
 TNAR_Rest::init();
 TNAR_Report::init();
 TNAR_Front::init();

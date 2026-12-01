@@ -4,24 +4,61 @@ if (!defined('ABSPATH')) exit;
 
 class TNAR_Meta {
 
-    /** Đồng bộ mọi tài khoản Facebook đã gán cho khách đang hoạt động */
+    /**
+     * Tự tìm mọi tài khoản quảng cáo mà token System User được quyền xem (trong BM).
+     * Trả về mảng ID hoặc WP_Error.
+     */
+    public static function discover($s = null) {
+        if (!$s) $s = tnar_settings();
+        $url = 'https://graph.facebook.com/' . rawurlencode($s['meta_version']) . '/me/adaccounts';
+        $next = add_query_arg(array_map('rawurlencode', array('fields' => 'account_id,name,currency,account_status', 'limit' => 200, 'access_token' => $s['meta_token'])), $url);
+        $ids = array();
+        $guard = 0;
+        while ($next && $guard++ < 20) {
+            $res = self::get($next);
+            if (is_wp_error($res)) return $res;
+            foreach (($res['data'] ?? array()) as $a) {
+                $id = TNAR_DB::norm_account($a['account_id'] ?? ($a['id'] ?? ''));
+                if ($id === '') continue;
+                $ids[] = $id;
+                $closed = in_array((int) ($a['account_status'] ?? 1), array(2, 100, 101), true);
+                TNAR_DB::touch_seen('meta', $id, ($a['name'] ?? '') . ($closed ? ' (đã đóng/vô hiệu)' : ''), $a['currency'] ?? null, null, false);
+            }
+            $next = $res['paging']['next'] ?? null;
+        }
+        update_option('tnar_meta_accounts', $ids, false);
+        return $ids;
+    }
+
+    /** Đồng bộ mọi tài khoản Facebook tìm thấy trong BM + các tài khoản đã gán cho khách */
     public static function sync_all($since = null, $until = null) {
         $s = tnar_settings();
         if (empty($s['meta_token'])) return array('ok' => false, 'msg' => 'Chưa nhập token Facebook');
 
+        $log = array();
+        $found = self::discover($s);
+        if (is_wp_error($found)) {
+            $log[] = 'Không quét được danh sách tài khoản: ' . $found->get_error_message();
+            $found = (array) get_option('tnar_meta_accounts', array()); // dùng danh sách lần trước
+        } else {
+            $log[] = 'Tìm thấy ' . count($found) . ' tài khoản trong BM.';
+        }
         global $wpdb;
-        $ids = $wpdb->get_col("SELECT DISTINCT a.account_id FROM " . TNAR_DB::t('accounts') . " a JOIN " . TNAR_DB::t('clients') . " c ON c.id = a.client_id WHERE a.platform = 'meta' AND c.active = 1");
+        $mapped = $wpdb->get_col("SELECT DISTINCT account_id FROM " . TNAR_DB::t('accounts') . " WHERE platform = 'meta'");
+        $ids = array_values(array_unique(array_merge($found, $mapped ?: array())));
+
         $today = current_time('Y-m-d');
         if (!$until) $until = $today;
         if (!$since) $since = date('Y-m-d', strtotime($today . ' -' . max(1, (int) $s['meta_days_back']) . ' day'));
 
-        $log = array();
+        $all_ok = true;
         foreach ($ids as $id) {
             $r = self::sync_account($id, $since, $until, $s);
+            if (!$r['ok']) $all_ok = false;
             $log[] = 'act_' . $id . ': ' . $r['msg'];
         }
         update_option('tnar_meta_log', array('time' => current_time('mysql'), 'lines' => $log), false);
-        return array('ok' => true, 'msg' => implode("\n", $log));
+        return array('ok' => $all_ok && !is_wp_error($found), 'msg' => implode("\n", $log));
     }
 
     public static function sync_account($id, $since, $until, $s = null) {

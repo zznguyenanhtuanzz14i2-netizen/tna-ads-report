@@ -16,8 +16,10 @@ class TNAR_Service {
         $start = preg_match('/^\d{4}-\d{2}$/', $p['start_month'] ?? '') ? $p['start_month'] : current_time('Y-m');
         $fee_type = (($p['fee_type'] ?? '') === 'fixed') ? 'fixed' : 'percent';
         $fee_pct = trim((string) ($p['fee_percent'] ?? ''));
+        $codes = TNAR_DB::parse_codes($p['codes'] ?? '');
         $data = array(
             'name'            => sanitize_text_field($p['name'] ?? ''),
+            'codes'           => implode(', ', $codes),
             'emails'          => sanitize_text_field($p['emails'] ?? ''),
             'fee_type'        => $fee_type,
             'fee_percent'     => $fee_pct === '' ? null : max(0, min(100, (float) str_replace(',', '.', $fee_pct))),
@@ -39,13 +41,20 @@ class TNAR_Service {
             $wpdb->insert(TNAR_DB::t('clients'), $data);
             $id = (int) $wpdb->insert_id;
         }
-        $split = function ($v) { return array_filter(array_map('trim', preg_split('/[,\s;]+/', (string) $v))); };
-        $errors = array_merge(
-            TNAR_DB::set_accounts($id, 'meta', $split($p['meta_ids'] ?? '')),
-            TNAR_DB::set_accounts($id, 'google', $split($p['google_ids'] ?? ''))
-        );
+        // TK riêng của khách (ô tick dạng "meta:123" / "google:456")
+        $errors = array();
+        if (isset($p['own_accounts_present'])) {
+            $errors = TNAR_DB::set_owned_accounts($id, (array) ($p['own_accounts'] ?? array()));
+        }
+        // Mã trùng với khách khác → chiến dịch chứa mã đó sẽ không tự gán được
+        foreach (TNAR_DB::clients() as $o) {
+            if ((int) $o['id'] === $id) continue;
+            $dup = array_intersect($codes, TNAR_DB::parse_codes($o['codes']));
+            if ($dup) $errors[] = 'Mã ' . implode(', ', $dup) . ' trùng với khách ' . $o['name'] . ' – chiến dịch chứa mã này sẽ phải gán tay.';
+        }
+        TNAR_DB::recompute_all();
         if ($errors) return array('ok' => true, 'warn' => true, 'msg' => "Đã lưu, nhưng:\n" . implode("\n", $errors), 'id' => $id);
-        return array('ok' => true, 'msg' => 'Đã lưu khách ' . $data['name'] . '. Bấm "Đồng bộ Facebook ngay" ở Tổng quan để lấy số liền.', 'id' => $id);
+        return array('ok' => true, 'msg' => 'Đã lưu khách ' . $data['name'] . '. Chi phí các chiến dịch đã được tính lại.', 'id' => $id);
     }
 
     public static function delete_client($id) {
@@ -54,7 +63,9 @@ class TNAR_Service {
         $wpdb->delete(TNAR_DB::t('accounts'), array('client_id' => $id));
         $wpdb->delete(TNAR_DB::t('payments'), array('client_id' => $id));
         $wpdb->delete(TNAR_DB::t('clients'), array('id' => $id));
-        return array('ok' => true, 'msg' => 'Đã xoá khách.');
+        $wpdb->query($wpdb->prepare("UPDATE " . TNAR_DB::t('campaigns') . " SET manual_client = NULL WHERE manual_client = %d", $id));
+        TNAR_DB::recompute_all();
+        return array('ok' => true, 'msg' => 'Đã xoá khách. Các chiến dịch của khách này đã chuyển về "chưa gán".');
     }
 
     public static function new_token($id) {
@@ -111,6 +122,7 @@ class TNAR_Service {
         $s['fee_low']         = max(0, (float) str_replace(',', '.', (string) ($p['fee_low'] ?? 15)));
         $s['fee_high']        = max(0, (float) str_replace(',', '.', (string) ($p['fee_high'] ?? 10)));
         $s['alert_enabled']   = empty($p['alert_enabled']) ? 0 : 1;
+        $s['auto_update']     = empty($p['auto_update']) ? 0 : 1;
         $s['admin_email']     = sanitize_email($p['admin_email'] ?? '');
         $s['alert_hour_from'] = max(0, min(23, (int) ($p['alert_hour_from'] ?? 8)));
         $s['alert_hour_to']   = max(1, min(24, (int) ($p['alert_hour_to'] ?? 20)));
@@ -135,6 +147,71 @@ class TNAR_Service {
         if (function_exists('set_time_limit')) @set_time_limit(300);
         $r = TNAR_Meta::sync_all($since);
         return array('ok' => $r['ok'], 'msg' => "Facebook:\n" . $r['msg']);
+    }
+
+    /**
+     * Gán tay hàng loạt. $map['platform|account|campaign'] = '' (tự động) | '-1' (không tính) | client_id
+     */
+    public static function assign_campaigns($map) {
+        global $wpdb;
+        $t = TNAR_DB::t('campaigns');
+        $valid = array();
+        foreach (TNAR_DB::clients() as $c) $valid[(int) $c['id']] = true;
+        $n = 0;
+        foreach ((array) $map as $key => $val) {
+            $parts = explode('|', (string) $key);
+            if (count($parts) !== 3 || !in_array($parts[0], array('meta', 'google'), true)) continue;
+            $val = trim((string) $val);
+            if ($val === '') $manual = null;
+            elseif ((int) $val === -1) $manual = -1;
+            elseif (isset($valid[(int) $val])) $manual = (int) $val;
+            else continue;
+            $cur = $wpdb->get_var($wpdb->prepare("SELECT manual_client FROM $t WHERE platform = %s AND account_id = %s AND campaign_id = %s", $parts[0], $parts[1], $parts[2]));
+            $cur = ($cur === null) ? null : (int) $cur;
+            if ($cur === $manual) continue;
+            if ($manual === null) {
+                $wpdb->query($wpdb->prepare("UPDATE $t SET manual_client = NULL WHERE platform = %s AND account_id = %s AND campaign_id = %s", $parts[0], $parts[1], $parts[2]));
+            } else {
+                $wpdb->update($t, array('manual_client' => $manual), array('platform' => $parts[0], 'account_id' => $parts[1], 'campaign_id' => $parts[2]));
+            }
+            $n++;
+        }
+        TNAR_DB::recompute_all();
+        return array('ok' => true, 'msg' => $n ? "Đã cập nhật $n chiến dịch." : 'Không có thay đổi.');
+    }
+
+    /** Đặt TK riêng: $owners['platform|account'] = client_id | '' (dùng chung) */
+    public static function set_account_owners($owners) {
+        global $wpdb;
+        $t = TNAR_DB::t('accounts');
+        $n = 0;
+        foreach ((array) $owners as $key => $val) {
+            $parts = explode('|', (string) $key);
+            if (count($parts) !== 2 || !in_array($parts[0], array('meta', 'google'), true)) continue;
+            $acc = TNAR_DB::norm_account($parts[1]);
+            $cid = (int) $val;
+            $cur = (int) $wpdb->get_var($wpdb->prepare("SELECT client_id FROM $t WHERE platform = %s AND account_id = %s", $parts[0], $acc));
+            if ($cur === $cid) continue;
+            $wpdb->delete($t, array('platform' => $parts[0], 'account_id' => $acc));
+            if ($cid > 0 && TNAR_DB::client($cid)) $wpdb->insert($t, array('client_id' => $cid, 'platform' => $parts[0], 'account_id' => $acc));
+            $n++;
+        }
+        TNAR_DB::recompute_all();
+        return array('ok' => true, 'msg' => $n ? "Đã cập nhật $n tài khoản." : 'Không có thay đổi.');
+    }
+
+    public static function check_update() {
+        $r = TNAR_Updater::latest(true);
+        delete_site_transient('update_plugins'); // để WordPress nhận bản mới ngay
+        wp_update_plugins();
+        if (!$r) {
+            $c = get_option('tnar_update_checked');
+            return array('ok' => false, 'msg' => 'Không kiểm tra được: ' . ($c['error'] ?? 'lỗi không rõ'));
+        }
+        if (version_compare($r['version'], TNAR_VERSION, '>')) {
+            return array('ok' => true, 'warn' => true, 'msg' => 'Có bản mới ' . $r['version'] . ' (đang dùng ' . TNAR_VERSION . '). ' . (!empty(tnar_settings()['auto_update']) ? 'WordPress sẽ tự cài trong vài giờ tới, hoặc bấm "Cập nhật ngay".' : 'Bấm "Cập nhật ngay" để cài.'));
+        }
+        return array('ok' => true, 'msg' => 'Đang dùng bản mới nhất (' . TNAR_VERSION . ').');
     }
 
     /** Đặt mật khẩu trang quản lý trên web. Mật khẩu chỉ lưu dạng mã hoá. */

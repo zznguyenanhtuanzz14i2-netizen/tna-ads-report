@@ -1,5 +1,12 @@
 # Lịch sử phiên bản
 
+## 1.2.0
+- Facebook tự quét mọi tài khoản quảng cáo trong BM (không cần nhập ID).
+- Gán chi phí theo từng chiến dịch: Mã khách trong tên chiến dịch, TK riêng, hoặc gán tay; hỗ trợ tài khoản dùng chung nhiều khách.
+- Tab mới "Tài khoản & chiến dịch", cảnh báo chiến dịch chưa gán khách.
+- Tự động cập nhật plugin từ GitHub Releases.
+- wp-admin rút gọn còn 1 trang (mở trang quản lý + đặt mật khẩu).
+
 ## 1.1.0
 - Trang quản lý trên web /quan-ly-bao-cao/ với mật khẩu riêng (khoá 15 phút sau 5 lần sai).
 - Chặn plugin cache lưu trang báo cáo và trang quản lý.

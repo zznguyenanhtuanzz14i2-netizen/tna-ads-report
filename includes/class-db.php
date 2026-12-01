@@ -17,6 +17,7 @@ class TNAR_DB {
         dbDelta("CREATE TABLE " . self::t('clients') . " (
             id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
             name varchar(191) NOT NULL,
+            codes varchar(255) NULL,
             emails text NULL,
             fee_type varchar(10) NOT NULL DEFAULT 'percent',
             fee_percent decimal(5,2) NULL,
@@ -63,9 +64,27 @@ class TNAR_DB {
             spend decimal(16,2) NOT NULL DEFAULT 0,
             impressions bigint(20) NOT NULL DEFAULT 0,
             clicks bigint(20) NOT NULL DEFAULT 0,
+            client_id bigint(20) NOT NULL DEFAULT 0,
             PRIMARY KEY  (id),
             UNIQUE KEY uniq_row (platform,account_id,day,campaign_id),
-            KEY acc_day (platform,account_id,day)
+            KEY acc_day (platform,account_id,day),
+            KEY client_day (client_id,day)
+        ) $cs;");
+
+        // Danh bạ chiến dịch + kết quả gán khách.
+        // manual_client: NULL = tự động, -1 = không tính cho ai, >0 = gán tay cho khách
+        // client_id: kết quả cuối (0 = chưa gán, -1 = không tính) ; how: manual|code|account|none|conflict|ignore
+        dbDelta("CREATE TABLE " . self::t('campaigns') . " (
+            platform varchar(10) NOT NULL,
+            account_id varchar(40) NOT NULL,
+            campaign_id varchar(40) NOT NULL,
+            name varchar(255) NULL,
+            last_day date NULL,
+            manual_client bigint(20) NULL,
+            client_id bigint(20) NOT NULL DEFAULT 0,
+            how varchar(10) NOT NULL DEFAULT 'none',
+            PRIMARY KEY  (platform,account_id,campaign_id),
+            KEY client_id (client_id)
         ) $cs;");
 
         dbDelta("CREATE TABLE " . self::t('payments') . " (
@@ -79,7 +98,16 @@ class TNAR_DB {
             KEY client_date (client_id,pay_date)
         ) $cs;");
 
+        $prev = get_option('tnar_db_version');
         update_option('tnar_db_version', TNAR_VERSION);
+
+        // Nâng cấp từ bản < 1.2: dựng danh bạ chiến dịch từ dữ liệu chi tiêu cũ rồi gán lại
+        if ($prev && version_compare($prev, '1.2.0', '<')) {
+            global $wpdb;
+            $rows = $wpdb->get_results("SELECT platform, account_id, campaign_id, MAX(campaign_name) AS name, MAX(day) AS last_day FROM " . self::t('spend') . " GROUP BY platform, account_id, campaign_id", ARRAY_A) ?: array();
+            foreach ($rows as $r) self::upsert_campaign($r['platform'], $r['account_id'], $r['campaign_id'], $r['name'], $r['last_day']);
+            self::recompute_all();
+        }
     }
 
     /* ---------- Chuẩn hoá ---------- */
@@ -148,6 +176,27 @@ class TNAR_DB {
         return $errors;
     }
 
+    /** Đặt danh sách TK riêng cho khách từ ô tick ["meta:123","google:456"]. Trả về lỗi nếu TK đã thuộc khách khác. */
+    public static function set_owned_accounts($client_id, $keys) {
+        global $wpdb;
+        $t = self::t('accounts');
+        $errors = array();
+        $wpdb->delete($t, array('client_id' => $client_id));
+        foreach ($keys as $k) {
+            $parts = explode(':', (string) $k);
+            if (count($parts) !== 2 || !in_array($parts[0], array('meta', 'google'), true)) continue;
+            $acc = self::norm_account($parts[1]);
+            $owner = $wpdb->get_var($wpdb->prepare("SELECT client_id FROM $t WHERE platform = %s AND account_id = %s", $parts[0], $acc));
+            if ($owner && (int) $owner !== (int) $client_id) {
+                $o = self::client((int) $owner);
+                $errors[] = sprintf('TK %s %s đang là TK riêng của %s', $parts[0] === 'meta' ? 'Facebook' : 'Google', self::fmt_account($parts[0], $acc), $o ? $o['name'] : 'khách khác');
+                continue;
+            }
+            $wpdb->insert($t, array('client_id' => $client_id, 'platform' => $parts[0], 'account_id' => $acc));
+        }
+        return $errors;
+    }
+
     /* ---------- Chi tiêu ---------- */
 
     /**
@@ -159,25 +208,154 @@ class TNAR_DB {
         $t = self::t('spend');
         $account_id = self::norm_account($account_id);
         $wpdb->query($wpdb->prepare("DELETE FROM $t WHERE platform = %s AND account_id = %s AND day BETWEEN %s AND %s", $platform, $account_id, $since, $until));
+
+        // Đăng ký chiến dịch (tên mới nhất theo ngày) và xác định khách
+        $latest = array();
+        foreach ($rows as $r) {
+            if (empty($r['day']) || $r['day'] < $since || $r['day'] > $until) continue;
+            $cid = substr((string) $r['campaign_id'], 0, 40);
+            if (!isset($latest[$cid]) || $r['day'] >= $latest[$cid]['day']) $latest[$cid] = array('day' => $r['day'], 'name' => (string) $r['campaign_name']);
+        }
+        $owner = array();
+        foreach ($latest as $cid => $info) {
+            self::upsert_campaign($platform, $account_id, $cid, $info['name'], $info['day']);
+            $owner[$cid] = self::resolve_campaign($platform, $account_id, $cid);
+        }
+
         $n = 0;
         foreach ($rows as $r) {
             if (empty($r['day']) || $r['day'] < $since || $r['day'] > $until) continue;
+            $cid = substr((string) $r['campaign_id'], 0, 40);
             $ok = $wpdb->replace($t, array(
                 'platform'      => $platform,
                 'account_id'    => $account_id,
                 'day'           => $r['day'],
-                'campaign_id'   => substr((string) $r['campaign_id'], 0, 40),
+                'campaign_id'   => $cid,
                 'campaign_name' => mb_substr((string) $r['campaign_name'], 0, 255),
                 'spend'         => round((float) $r['spend'], 2),
                 'impressions'   => (int) $r['impressions'],
                 'clicks'        => (int) $r['clicks'],
+                'client_id'     => (int) ($owner[$cid] ?? 0),
             ));
             if ($ok) $n++;
         }
         return $n;
     }
 
-    public static function touch_seen($platform, $account_id, $name = null, $currency = null, $error = null) {
+    /* ---------- Gán chiến dịch cho khách ---------- */
+
+    public static function upsert_campaign($platform, $account_id, $campaign_id, $name, $day) {
+        global $wpdb;
+        $t = self::t('campaigns');
+        $cur = $wpdb->get_row($wpdb->prepare("SELECT last_day FROM $t WHERE platform = %s AND account_id = %s AND campaign_id = %s", $platform, $account_id, $campaign_id), ARRAY_A);
+        if (!$cur) {
+            $wpdb->insert($t, array('platform' => $platform, 'account_id' => $account_id, 'campaign_id' => $campaign_id, 'name' => mb_substr((string) $name, 0, 255), 'last_day' => $day, 'client_id' => 0, 'how' => 'none'));
+        } elseif ($day >= (string) $cur['last_day']) {
+            $wpdb->update($t, array('name' => mb_substr((string) $name, 0, 255), 'last_day' => $day), array('platform' => $platform, 'account_id' => $account_id, 'campaign_id' => $campaign_id));
+        }
+    }
+
+    /** Tách tên thành các cụm chữ/số, bỏ dấu, viết hoa: "[KiaQB] Lead – Sorento" -> KIAQB, LEAD, SORENTO */
+    public static function tokens($text) {
+        $text = strtoupper(remove_accents((string) $text));
+        $parts = preg_split('/[^A-Z0-9]+/', $text, -1, PREG_SPLIT_NO_EMPTY);
+        return array_values(array_unique($parts));
+    }
+
+    /** Chuẩn hoá ô "Mã khách": "kiaqb, KIA-QB" -> ['KIAQB','KIA','QB']… nên chỉ nhận mã liền chữ/số */
+    public static function parse_codes($v) {
+        $out = array();
+        foreach (preg_split('/[,;\s]+/', (string) $v) as $c) {
+            $c = strtoupper(remove_accents(trim($c)));
+            $c = preg_replace('/[^A-Z0-9]/', '', $c);
+            if (strlen($c) >= 2) $out[] = $c;
+        }
+        return array_values(array_unique($out));
+    }
+
+    private static $ctx = null;
+
+    /** Bộ nhớ tạm: mã của từng khách + chủ TK riêng */
+    private static function ctx($reset = false) {
+        global $wpdb;
+        if (self::$ctx !== null && !$reset) return self::$ctx;
+        $codes = array();
+        foreach ($wpdb->get_results("SELECT id, codes FROM " . self::t('clients'), ARRAY_A) ?: array() as $c) {
+            foreach (self::parse_codes($c['codes']) as $code) $codes[$code][] = (int) $c['id'];
+        }
+        $acc = array();
+        foreach (self::accounts() as $a) $acc[$a['platform'] . ':' . $a['account_id']] = (int) $a['client_id'];
+        return self::$ctx = array('codes' => $codes, 'acc' => $acc);
+    }
+
+    /** Quy tắc: gán tay > mã trong tên chiến dịch > TK riêng của khách. Trả về [client_id, how] */
+    public static function decide($manual, $name, $platform, $account_id, $ctx) {
+        if ($manual !== null && $manual !== '') {
+            $m = (int) $manual;
+            return $m < 0 ? array(-1, 'ignore') : array($m, 'manual');
+        }
+        $hits = array();
+        foreach (self::tokens($name) as $tok) {
+            if (isset($ctx['codes'][$tok])) foreach ($ctx['codes'][$tok] as $cid) $hits[$cid] = true;
+        }
+        if (count($hits) === 1) return array((int) key($hits), 'code');
+        if (count($hits) > 1) return array(0, 'conflict');
+        $k = $platform . ':' . $account_id;
+        if (!empty($ctx['acc'][$k])) return array($ctx['acc'][$k], 'account');
+        return array(0, 'none');
+    }
+
+    /** Tính lại khách cho 1 chiến dịch, cập nhật cả dữ liệu chi tiêu. Trả về client_id */
+    public static function resolve_campaign($platform, $account_id, $campaign_id) {
+        global $wpdb;
+        $t = self::t('campaigns');
+        $c = $wpdb->get_row($wpdb->prepare("SELECT * FROM $t WHERE platform = %s AND account_id = %s AND campaign_id = %s", $platform, $account_id, $campaign_id), ARRAY_A);
+        if (!$c) return 0;
+        list($cid, $how) = self::decide($c['manual_client'], $c['name'], $platform, $account_id, self::ctx());
+        if ((int) $c['client_id'] !== $cid || $c['how'] !== $how) {
+            $wpdb->update($t, array('client_id' => $cid, 'how' => $how), array('platform' => $platform, 'account_id' => $account_id, 'campaign_id' => $campaign_id));
+        }
+        $wpdb->query($wpdb->prepare("UPDATE " . self::t('spend') . " SET client_id = %d WHERE platform = %s AND account_id = %s AND campaign_id = %s AND client_id <> %d", $cid, $platform, $account_id, $campaign_id, $cid));
+        return $cid;
+    }
+
+    /** Tính lại toàn bộ (sau khi đổi mã khách, TK riêng, gán tay) */
+    public static function recompute_all() {
+        global $wpdb;
+        self::ctx(true);
+        $rows = $wpdb->get_results("SELECT platform, account_id, campaign_id FROM " . self::t('campaigns'), ARRAY_A) ?: array();
+        foreach ($rows as $r) self::resolve_campaign($r['platform'], $r['account_id'], $r['campaign_id']);
+        return count($rows);
+    }
+
+    /** Danh sách chiến dịch kèm chi phí trong khoảng ngày */
+    public static function campaign_list($from, $to, $only_unassigned = false) {
+        global $wpdb;
+        $c = self::t('campaigns'); $sp = self::t('spend'); $se = self::t('seen'); $cl = self::t('clients');
+        $sql = $wpdb->prepare("SELECT c.*, se.name AS account_name, cl.name AS client_name,
+                COALESCE((SELECT SUM(s.spend) FROM $sp s WHERE s.platform = c.platform AND s.account_id = c.account_id AND s.campaign_id = c.campaign_id AND s.day BETWEEN %s AND %s), 0) AS spend
+            FROM $c c
+            LEFT JOIN $se se ON se.platform = c.platform AND se.account_id = c.account_id
+            LEFT JOIN $cl cl ON cl.id = c.client_id", $from, $to);
+        $rows = $wpdb->get_results($sql, ARRAY_A) ?: array();
+        if ($only_unassigned) $rows = array_values(array_filter($rows, function ($r) { return (int) $r['client_id'] === 0; }));
+        usort($rows, function ($a, $b) {
+            $ua = (int) $a['client_id'] === 0 ? 0 : 1; $ub = (int) $b['client_id'] === 0 ? 0 : 1;
+            if ($ua !== $ub) return $ua - $ub;                      // chưa gán lên đầu
+            if ((float) $a['spend'] != (float) $b['spend']) return (float) $b['spend'] <=> (float) $a['spend'];
+            return strcmp((string) $b['last_day'], (string) $a['last_day']);
+        });
+        return $rows;
+    }
+
+    /** Chi phí chưa gán khách trong khoảng ngày: [số chiến dịch, tổng tiền] */
+    public static function unassigned($from, $to) {
+        global $wpdb;
+        $r = $wpdb->get_row($wpdb->prepare("SELECT COUNT(DISTINCT CONCAT(platform, ':', account_id, ':', campaign_id)) AS n, COALESCE(SUM(spend),0) AS amt FROM " . self::t('spend') . " WHERE client_id = 0 AND day BETWEEN %s AND %s AND spend > 0", $from, $to), ARRAY_A);
+        return array((int) ($r['n'] ?? 0), (float) ($r['amt'] ?? 0));
+    }
+
+    public static function touch_seen($platform, $account_id, $name = null, $currency = null, $error = null, $synced = true) {
         global $wpdb;
         $t = self::t('seen');
         $account_id = self::norm_account($account_id);
@@ -187,8 +365,8 @@ class TNAR_DB {
             'account_id' => $account_id,
             'name'       => $name !== null ? mb_substr($name, 0, 191) : ($exists['name'] ?? null),
             'currency'   => $currency !== null ? $currency : ($exists['currency'] ?? null),
-            'last_sync'  => $error ? ($exists['last_sync'] ?? null) : current_time('mysql'),
-            'last_error' => $error,
+            'last_sync'  => ($error || !$synced) ? ($exists['last_sync'] ?? null) : current_time('mysql'),
+            'last_error' => $synced ? $error : ($exists['last_error'] ?? null),
         );
         $wpdb->replace($t, $data);
     }
@@ -201,21 +379,9 @@ class TNAR_DB {
         return $map;
     }
 
-    /** Điều kiện SQL lọc theo các tài khoản của khách */
-    private static function acc_where($client_id) {
-        global $wpdb;
-        $accs = self::accounts($client_id);
-        if (!$accs) return '1=0';
-        $parts = array();
-        foreach ($accs as $a) {
-            $parts[] = $wpdb->prepare('(s.platform = %s AND s.account_id = %s)', $a['platform'], $a['account_id']);
-        }
-        return '(' . implode(' OR ', $parts) . ')';
-    }
-
     public static function spend_by_month($client_id) {
         global $wpdb;
-        $rows = $wpdb->get_results("SELECT DATE_FORMAT(s.day, '%Y-%m') AS mo, SUM(s.spend) AS spend FROM " . self::t('spend') . " s WHERE " . self::acc_where($client_id) . " GROUP BY mo", ARRAY_A) ?: array();
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT DATE_FORMAT(s.day, '%%Y-%%m') AS mo, SUM(s.spend) AS spend FROM " . self::t('spend') . " s WHERE s.client_id = %d GROUP BY mo", $client_id), ARRAY_A) ?: array();
         $out = array();
         foreach ($rows as $r) $out[$r['mo']] = (float) $r['spend'];
         return $out;
@@ -224,19 +390,19 @@ class TNAR_DB {
     /** Chi tiêu theo ngày + nền tảng trong khoảng ngày */
     public static function daily($client_id, $from, $to) {
         global $wpdb;
-        $sql = $wpdb->prepare("SELECT s.day, s.platform, SUM(s.spend) AS spend FROM " . self::t('spend') . " s WHERE " . self::acc_where($client_id) . " AND s.day BETWEEN %s AND %s GROUP BY s.day, s.platform ORDER BY s.day", $from, $to);
+        $sql = $wpdb->prepare("SELECT s.day, s.platform, SUM(s.spend) AS spend FROM " . self::t('spend') . " s WHERE s.client_id = %d AND s.day BETWEEN %s AND %s GROUP BY s.day, s.platform ORDER BY s.day", $client_id, $from, $to);
         return $wpdb->get_results($sql, ARRAY_A) ?: array();
     }
 
     public static function campaigns($client_id, $from, $to) {
         global $wpdb;
-        $sql = $wpdb->prepare("SELECT s.platform, s.account_id, s.campaign_id, MAX(s.campaign_name) AS campaign_name, SUM(s.spend) AS spend, SUM(s.impressions) AS impressions, SUM(s.clicks) AS clicks FROM " . self::t('spend') . " s WHERE " . self::acc_where($client_id) . " AND s.day BETWEEN %s AND %s GROUP BY s.platform, s.account_id, s.campaign_id HAVING spend > 0 OR impressions > 0 ORDER BY spend DESC", $from, $to);
+        $sql = $wpdb->prepare("SELECT s.platform, s.account_id, s.campaign_id, MAX(s.campaign_name) AS campaign_name, SUM(s.spend) AS spend, SUM(s.impressions) AS impressions, SUM(s.clicks) AS clicks FROM " . self::t('spend') . " s WHERE s.client_id = %d AND s.day BETWEEN %s AND %s GROUP BY s.platform, s.account_id, s.campaign_id HAVING SUM(s.spend) > 0 OR SUM(s.impressions) > 0 ORDER BY SUM(s.spend) DESC", $client_id, $from, $to);
         return $wpdb->get_results($sql, ARRAY_A) ?: array();
     }
 
     public static function spend_between($client_id, $from, $to) {
         global $wpdb;
-        $sql = $wpdb->prepare("SELECT COALESCE(SUM(s.spend),0) FROM " . self::t('spend') . " s WHERE " . self::acc_where($client_id) . " AND s.day BETWEEN %s AND %s", $from, $to);
+        $sql = $wpdb->prepare("SELECT COALESCE(SUM(s.spend),0) FROM " . self::t('spend') . " s WHERE s.client_id = %d AND s.day BETWEEN %s AND %s", $client_id, $from, $to);
         return (float) $wpdb->get_var($sql);
     }
 
