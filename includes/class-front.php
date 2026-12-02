@@ -117,11 +117,23 @@ class TNAR_Front {
         else TNAR_Service::$who = 'Trang quản lý (mật khẩu)';
 
         if ($is_post) {
+            $json = in_array($do, array('zalo_tpl_preview', 'zalo_tpl_test'), true);
+            if ($json && !self::check_csrf()) self::json(array('ok' => false, 'msg' => 'Phiên làm việc đã hết hạn, tải lại trang rồi thử lại.'), 403);
+            if ($json) self::json($do === 'zalo_tpl_preview' ? TNAR_Tpl::preview(wp_unslash($_POST)) : TNAR_Tpl::test(wp_unslash($_POST)));
             if (!self::check_csrf()) { self::flash('Phiên làm việc đã hết hạn, vui lòng thử lại.', 'err'); self::go(); }
             self::action($do, wp_unslash($_POST));
         }
 
         self::render();
+        exit;
+    }
+
+    /** Trả JSON (xem trước / gửi thử mẫu tin): escape < > & ' " thành \uXXXX, không cho trình duyệt đoán kiểu */
+    private static function json($data, $code = 200) {
+        status_header($code);
+        header('Content-Type: application/json; charset=UTF-8');
+        header('X-Content-Type-Options: nosniff');
+        echo wp_json_encode($data, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
         exit;
     }
 
@@ -213,6 +225,11 @@ class TNAR_Front {
             case 'zalo_ignore':    $r = TNAR_Zalo::ignore((int) ($p['sub'] ?? 0)); $back = array('tab' => 'zalo'); break;
             case 'zalo_toggle':    $r = TNAR_Zalo::toggle((int) ($p['sub'] ?? 0)); $back = array('tab' => 'zalo'); break;
             case 'zalo_remove':    $r = TNAR_Zalo::remove((int) ($p['sub'] ?? 0)); $back = array('tab' => 'zalo'); break;
+            case 'zalo_tpl_save':
+                $r = TNAR_Tpl::save($p);
+                self::flash($r['msg'], !$r['ok'] ? 'err' : (!empty($r['warn']) ? 'warn' : 'ok'));
+                wp_safe_redirect(self::url(array('tab' => 'zalo', 'pv' => (int) ($p['client'] ?? 0))) . '#tnar-tpl');
+                exit;
             case 'change_pass':
                 $back = array('tab' => 'settings');
                 $hash = get_option('tnar_front_pass');
@@ -307,6 +324,11 @@ tr.edit td{background:#f7f9ff}.tagc{display:inline-block;font-size:11px;padding:
 .meter{height:8px;background:#eef1f7;border-radius:8px;overflow:hidden;max-width:360px;margin:6px 0}.meter i{display:block;height:100%;background:var(--accent)}.meter.hot i{background:var(--red)}
 .code.nw{white-space:nowrap;word-break:normal}
 .zpend{border:2px solid #f3d48a;background:#fffbf0}.zpend td{vertical-align:top}
+.tpl-pick{margin:0 0 10px}.tplg{border:1px solid var(--line);border-radius:10px;margin:0 0 10px;background:#fcfdff}.tplg>summary{cursor:pointer;padding:10px 14px;font-weight:700}.tplb{padding:0 14px 6px}
+.tpl{border-top:1px dashed var(--line);padding:12px 0}.tplh{display:flex;gap:8px;align-items:center;justify-content:space-between;margin-bottom:6px}.tplh label{font-weight:600}
+.tpli{width:100%;font:14px/1.55 -apple-system,Segoe UI,Roboto,Arial,sans-serif;padding:8px 10px;border:1px solid #cfd5e1;border-radius:8px;background:#fff}textarea.tpli{resize:vertical}
+.vars{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}.vchip{font:12px ui-monospace,Menlo,Consolas,monospace;border:1px solid #cdd9f5;background:#eef3ff;color:#0b5cff;border-radius:6px;padding:2px 6px;cursor:pointer}.vchip:hover{background:#dfe8ff}
+.tpla{gap:6px}.tpla .btn.rm{margin-top:0}.tplpv{margin-top:8px;border:1px solid #cfe0c9;background:#f6fbf4;border-radius:8px;padding:8px 10px}.tplsub{font-weight:600;margin:4px 0}.tplout{background:#fff;border:1px solid var(--line);font:14px/1.55 -apple-system,Segoe UI,Roboto,Arial,sans-serif;max-height:420px;overflow:auto}.tplw{margin:4px 0 0;padding-left:18px;color:#8a5a00;font-size:12px}
 .log td{font-size:13px}.log th{position:sticky;top:0;z-index:1}.src{font-size:11px;padding:1px 7px;border-radius:20px;background:#eef1f7;white-space:nowrap}.src.sepay{background:#e7f0ff;color:#0b5cff}.src.paste{background:#e9f7ee;color:#188038}
 </style>';
     }
@@ -907,6 +929,8 @@ tr.edit td{background:#f7f9ff}.tagc{display:inline-block;font-size:11px;padding:
         echo '<label>Ký tên cuối tin</label><div><input type="text" name="zalo_sign" class="w-m" value="' . esc_attr($s['zalo_sign']) . '"></div>';
         echo '<div></div><div><button class="btn">Lưu cài đặt Zalo</button></div></div></form></div>';
 
+        self::zalo_tpl_card($clients, $s);
+
         // --- Nhật ký gửi
         $types = array('budget' => 'Ngân sách', 'budget_qr' => 'Ảnh QR', 'payment' => 'Nhận tiền', 'monthly' => 'Tổng kết', 'stale' => 'Dữ liệu cũ', 'reply' => 'Trả lời', 'test' => 'Tin thử');
         echo '<div class="card"><h2>Nhật ký gửi Zalo <small class="muted" style="font-weight:400">(50 tin gần nhất)</small></h2><div style="max-height:460px;overflow:auto"><table class="log"><thead><tr><th>Thời gian</th><th>Người nhận</th><th>Khách</th><th>Loại</th><th>Kết quả</th></tr></thead><tbody>';
@@ -923,6 +947,62 @@ tr.edit td{background:#f7f9ff}.tagc{display:inline-block;font-size:11px;padding:
             foreach ($unk as $u) echo '<p class="small" style="margin:8px 0 0"><b>' . self::e($u['time']) . '</b> – ' . self::e($u['why']) . '</p><pre>' . self::e($u['raw']) . '</pre>';
             echo '</details></div>';
         }
+    }
+
+    /** 1.5.1: Mẫu nội dung tin (một mẫu chung cho mọi khách; email dự phòng dùng chung nội dung) */
+    private static function zalo_tpl_card($clients, $s) {
+        $defs = TNAR_Tpl::defs(); $help = TNAR_Tpl::var_help();
+        $pv = isset($_GET['pv']) ? (int) $_GET['pv'] : 0;
+        $active = array_values(array_filter($clients, function ($c) { return !empty($c['active']); }));
+        if (!$pv && $active) $pv = (int) $active[0]['id'];
+        $nc = 0; foreach ($defs as $k => $d) if (TNAR_Tpl::is_custom($k)) $nc++;
+        echo '<div class="card" id="tnar-tpl"><h2>Mẫu nội dung tin' . ($nc ? ' <span class="zs on">' . (int) $nc . ' ô đã sửa</span>' : ' <span class="zs off">đang dùng mẫu gốc</span>') . '</h2>';
+        echo '<p class="small muted" style="margin-top:0">Một mẫu chung cho mọi khách. Bấm vào biến <code>{…}</code> để chèn vào chỗ con trỏ. Dòng có biến mà mọi biến trong dòng đều rỗng sẽ tự bỏ (VD chưa nhập số TK thì bỏ dòng "Chuyển khoản"; không nợ thì bỏ dòng "Đang nợ"). Email dự phòng dùng <b>đúng nội dung này</b>, tiêu đề email có ô riêng. Ô để trống = dùng mẫu gốc. Tổng kết tháng và báo dữ liệu lỗi giữ nội dung mặc định.</p>';
+        echo '<form method="post" id="tnar-tpl-f" action="' . esc_url(self::url()) . '">' . self::hidden('zalo_tpl_save');
+        echo '<div class="row tpl-pick"><label for="tnar-tpl-c"><b>Xem trước với số thật của khách:</b></label><select name="client" id="tnar-tpl-c" class="sel">';
+        if (!$clients) echo '<option value="0">(chưa có khách – dùng khách mẫu)</option>';
+        echo self::client_options($clients, $pv) . '</select></div>';
+        $cur = '';
+        foreach ($defs as $k => $d) {
+            if ($d['group'] !== $cur) {
+                if ($cur !== '') echo '</div></details>';
+                $cur = $d['group'];
+                echo '<details class="tplg"' . ($cur === 'budget' ? ' open' : '') . '><summary>' . self::e(TNAR_Tpl::groups()[$cur]) . '</summary><div class="tplb">';
+                if ($cur === 'admin') echo '<p class="small muted" style="margin:0 0 8px">Mỗi lượt kiểm tra (mỗi giờ) gộp mọi khách cần cảnh báo vào <b>1 tin</b>: phần đầu/cuối ở ô thứ nhất, danh sách khách thay vào <code>{danh_sach}</code>, mỗi khách theo ô "Mỗi khách". Quá ' . TNAR_Tpl::MAX_LEN . ' ký tự thì tự tách nhiều tin. Xem trước dùng khách đã chọn + tối đa 2 khách khác.</p>';
+                if ($cur === 'reply') echo '<p class="small muted" style="margin:0 0 8px"><code>{nguoi_nhan}</code> tự đổi thành "anh/chị" khi nhắn riêng hoặc "nhóm này" khi nhắn trong nhóm Zalo. Đang ' . (!empty($s['zalo_strict']) ? '<b>BẬT</b>' : '<b>TẮT</b>') . ' "Đăng ký an toàn".</p>';
+            }
+            $val = TNAR_Tpl::is_custom($k) ? TNAR_Tpl::get($k) : $d['def'];
+            $custom = TNAR_Tpl::is_custom($k);
+            echo '<div class="tpl" data-key="' . esc_attr($k) . '"><div class="tplh"><label for="tpl-' . esc_attr($k) . '">' . self::e($d['label']) . '</label><span class="zs ' . ($custom ? 'on">đã sửa' : 'off">mẫu gốc') . '</span></div>';
+            if ($d['type'] === 'subject') echo '<input type="text" id="tpl-' . esc_attr($k) . '" name="tpl[' . esc_attr($k) . ']" class="tpli" maxlength="' . TNAR_Tpl::MAX_SUBJ . '" value="' . esc_attr($val) . '">';
+            else echo '<textarea id="tpl-' . esc_attr($k) . '" name="tpl[' . esc_attr($k) . ']" class="tpli" rows="' . (int) $d['rows'] . '" maxlength="' . TNAR_Tpl::MAX_RAW . '">' . esc_textarea($val) . '</textarea>';
+            echo '<div class="vars">';
+            foreach ($d['vars'] as $v) echo '<button type="button" class="vchip" data-v="' . esc_attr('{' . $v . '}') . '" title="' . esc_attr($help[$v] ?? '') . '">{' . self::e($v) . '}</button>';
+            echo '</div><div class="row tpla"><button type="button" class="btn sm sec" data-act="preview">Xem trước</button><button type="button" class="btn sm sec" data-act="test">' . ($d['type'] === 'subject' ? 'Gửi email thử cho tôi' : 'Gửi thử cho tôi') . '</button><button type="button" class="btn sm sec rm" data-act="reset">Khôi phục mẫu gốc</button><span class="small muted tpls" aria-live="polite"></span></div>';
+            echo '<div class="tplpv" hidden><div class="small muted tplpm"></div><div class="tplsub"></div><pre class="tplout"></pre><ul class="tplw"></ul></div></div>';
+        }
+        if ($cur !== '') echo '</div></details>';
+        echo '<div class="row" style="margin-top:12px"><button class="btn">Lưu mẫu tin</button><span class="small muted">Lưu: cảnh báo biến gõ sai, chặn ô dài quá ' . TNAR_Tpl::MAX_LEN . ' ký tự sau khi điền thử.</span></div></form>';
+        $defv = array(); foreach ($defs as $k => $d) $defv[$k] = $d['def'];
+        echo '<script>(function(){var D=' . wp_json_encode($defv, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) . ',f=document.getElementById("tnar-tpl-f");if(!f)return;var dirty=false;'
+            . 'if(location.hash==="#tnar-tpl"){var m=document.querySelector(".wrap>.msg");if(m){var cp=m.cloneNode(true);f.parentNode.insertBefore(cp,f)}}'
+            . 'function fit(t){if(t.tagName!=="TEXTAREA"||!t.offsetParent)return;t.style.height="auto";t.style.height=Math.min(t.scrollHeight+2,600)+"px"}'
+            . 'function fitAll(){f.querySelectorAll("textarea.tpli").forEach(fit)}fitAll();window.addEventListener("resize",fitAll);f.querySelectorAll("details").forEach(function(d){d.addEventListener("toggle",fitAll)});'
+            . 'f.addEventListener("input",function(e){if(e.target.classList.contains("tpli")){dirty=true;fit(e.target)}});f.addEventListener("submit",function(){dirty=false});'
+            . 'window.addEventListener("beforeunload",function(e){if(dirty){e.preventDefault();e.returnValue=""}});'
+            . 'function ins(el,t){el.focus();var a=el.selectionStart,b=el.selectionEnd;if(typeof a!=="number"){el.value+=t}else if(el.setRangeText){el.setRangeText(t,a,b,"end")}else{el.value=el.value.slice(0,a)+t+el.value.slice(b);el.selectionStart=el.selectionEnd=a+t.length}dirty=true;el.dispatchEvent(new Event("input",{bubbles:true}))}'
+            . 'f.addEventListener("click",function(e){var c=e.target.closest(".vchip");if(c){e.preventDefault();ins(c.closest(".tpl").querySelector(".tpli"),c.getAttribute("data-v"));return}'
+            . 'var b=e.target.closest("[data-act]");if(!b)return;e.preventDefault();var box=b.closest(".tpl"),k=box.getAttribute("data-key"),el=box.querySelector(".tpli"),st=box.querySelector(".tpls"),act=b.getAttribute("data-act");'
+            . 'if(act==="reset"){if(el.value!==D[k]&&!confirm("Điền lại mẫu gốc cho ô này? (bấm Lưu mẫu tin để áp dụng)"))return;el.value=D[k];dirty=true;fit(el);st.textContent="Đã điền mẫu gốc – bấm Lưu mẫu tin để áp dụng.";return}'
+            . 'if(act==="test"&&!confirm("Gửi thử nội dung đang soạn (điền số của khách đã chọn) cho mình?"))return;'
+            . 'var fd=new FormData(f);fd.set("do",act==="test"?"zalo_tpl_test":"zalo_tpl_preview");fd.set("key",k);b.disabled=true;st.textContent=act==="test"?"Đang gửi…":"Đang dựng…";'
+            . 'fetch(f.getAttribute("action"),{method:"POST",body:fd,credentials:"same-origin",headers:{"Accept":"application/json"}}).then(function(r){return r.json()}).then(function(j){b.disabled=false;'
+            . 'if(act==="test"||!j.ok){st.textContent=j.msg||"Lỗi";st.className="small tpls "+(j.ok?"pos":"neg");return}st.textContent="";st.className="small muted tpls";'
+            . 'var pv=box.querySelector(".tplpv");pv.hidden=false;pv.querySelector(".tplpm").textContent="Xem trước (không gửi) – khách "+j.client+" · "+j.len+"/"+j.max+" ký tự"+(j.parts>1?" · "+j.parts+" tin":"");'
+            . 'var sb=pv.querySelector(".tplsub");sb.textContent=j.subject?"Tiêu đề email: "+j.subject:"";sb.hidden=!j.subject;pv.querySelector(".tplout").textContent=j.text;var ul=pv.querySelector(".tplw");ul.textContent="";'
+            . '(j.warn||[]).forEach(function(w){var li=document.createElement("li");li.textContent=w;ul.appendChild(li)});pv.querySelector(".tplpm").className="small tplpm "+(j.len>j.max&&k.indexOf("admin")<0?"neg":"muted")'
+            . '}).catch(function(){b.disabled=false;st.textContent="Không gọi được máy chủ (hết phiên? tải lại trang).";st.className="small tpls neg"})});})();</script>';
+        echo '</div>';
     }
 
     /** Danh sách người nhận (admin hoặc 1 khách) kèm nút tắt/bật/xoá */

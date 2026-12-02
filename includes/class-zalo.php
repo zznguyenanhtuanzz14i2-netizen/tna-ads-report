@@ -5,6 +5,8 @@
  * - Đăng ký: nhắn bot "DK <MÃ> [số xác thực]" (khách) hoặc "DK ADMIN <mã bí mật>" (admin); tin khác → "Chờ gán".
  * - Loại tin: budget (sắp hết ngân sách), payment (xác nhận nhận tiền), monthly (tổng kết tháng), stale (dữ liệu cũ/token lỗi – chỉ admin).
  * - Token KHÔNG BAO GIỜ in ra HTML (chỉ 4 ký tự cuối) và không ghi log.
+ * - 1.5.1: nội dung tin lấy từ mẫu sửa được (TNAR_Tpl, mẫu gốc = nội dung 1.5.0); email dự phòng dùng chung nội dung.
+ *   Cảnh báo ngân sách gửi admin GỘP mọi khách của 1 lượt kiểm tra vào 1 tin (quá 2000 ký tự thì tách).
  */
 if (!defined('ABSPATH')) exit;
 
@@ -261,10 +263,15 @@ class TNAR_Zalo {
 
     /* ================= Gửi tin ================= */
 
+    /** Chuẩn hoá xuống dòng (không cắt độ dài) */
+    public static function norm_text($text) {
+        $text = str_replace(array("\r\n", "\r"), "\n", (string) $text);
+        return preg_replace("/\n{3,}/", "\n\n", trim($text));
+    }
+
     /** Chuẩn hoá tin: chữ thường (không markdown), ≤ 2000 ký tự */
     public static function clean_text($text) {
-        $text = str_replace(array("\r\n", "\r"), "\n", (string) $text);
-        $text = preg_replace("/\n{3,}/", "\n\n", trim($text));
+        $text = self::norm_text($text);
         if (mb_strlen($text) > self::MAX_LEN) $text = mb_substr($text, 0, self::MAX_LEN - 1) . '…';
         return $text;
     }
@@ -344,11 +351,12 @@ class TNAR_Zalo {
         return self::send_to(self::subs('admin'), $text, $type);
     }
 
-    /** Email dự phòng (tin chữ → HTML đơn giản) */
+    /** Email dự phòng: thân email = đúng nội dung tin Zalo (text thuần → escape → HTML đơn giản, link bấm được) */
     public static function email($to, $subject, $text) {
         $to = array_values(array_unique(array_filter((array) $to, 'is_email')));
         if (!$to) return false;
-        $body = '<div style="font-family:Arial,sans-serif;font-size:15px;color:#222;line-height:1.6">' . nl2br(esc_html($text)) . '</div>';
+        $subject = trim(preg_replace('/[\r\n\t]+/', ' ', (string) $subject));
+        $body = '<div style="font-family:Arial,sans-serif;font-size:15px;color:#222;line-height:1.6">' . nl2br(make_clickable(esc_html($text))) . '</div>';
         return wp_mail($to, $subject, $body, array('Content-Type: text/html; charset=UTF-8'));
     }
 
@@ -517,7 +525,7 @@ class TNAR_Zalo {
         return self::deliver_client(array(
             'type' => 'payment', 'client_id' => (int) $c['id'],
             'text' => self::text_payment($c, $pay['pay_date'], (int) $pay['amount'], (int) round($sum['balance']), $s),
-            'subject' => 'Xác nhận đã nhận ' . self::m($pay['amount']) . ' – ' . $c['name'],
+            'subject' => TNAR_Tpl::payment_subject($c, $pay['pay_date'], (int) $pay['amount'], (int) round($sum['balance']), $s),
         ));
     }
 
@@ -536,51 +544,20 @@ class TNAR_Zalo {
 
     private static function m($v) { return number_format((float) $v, 0, ',', '.') . ' đ'; }
 
-    private static function days_txt($sum) {
-        return ($sum['days_left'] === null || $sum['days_left'] <= 0) ? '0' : number_format($sum['days_left'], 1, ',', '.');
-    }
-
-    /** Tin sắp hết ngân sách gửi khách */
+    /** Tin sắp hết ngân sách gửi khách (mẫu "budget") */
     public static function text_budget($client, $sum, $s = null) {
-        if (!$s) $s = tnar_settings();
-        $bal = (int) round($sum['balance']);
-        $top = TNAR_Report::topup($client, $sum, $s);
-        $need = TNAR_Calc::topup_amount($sum['balance'], $sum['burn']);
-        $t  = 'Em chào anh/chị ' . $client['name'] . ".\n";
-        $t .= ($bal < 0 ? 'Ngân sách quảng cáo đã hết và đang nợ.' : ($bal == 0 ? 'Ngân sách quảng cáo đã hết.' : 'Ngân sách quảng cáo sắp hết.')) . ' Thông tin tạm tính đến ' . current_time('H:i d/m') . ":\n";
-        if ($bal < 0) $t .= '- Đang nợ: ' . self::m(-$bal) . "\n";
-        else { $t .= '- Số dư hiện tại: ' . self::m($bal) . "\n- Ước tính còn chạy: " . self::days_txt($sum) . " ngày\n"; }
-        if ($need > 0) $t .= '- Số tiền nên nạp: ' . self::m($need) . " (đủ chạy khoảng 15 ngày)\n";
-        if ($top) {
-            foreach ($top['banks'] as $b) $t .= '- Chuyển khoản: ' . $b['bank'] . ' ' . $b['acc'] . ($b['name'] !== '' ? ' - ' . $b['name'] : '') . "\n";
-            $t .= '- Nội dung CK: ' . $top['content'] . "\n";
-        } else {
-            $t .= '- Nội dung CK: NAP ' . TNAR_DB::pay_code($client) . "\n";
-        }
-        $t .= 'Xem báo cáo và mã QR: ' . TNAR_Report::url($client) . "\n";
-        $t .= "Anh/chị chuyển khoản giúp em để quảng cáo không bị gián đoạn. Em cảm ơn anh/chị!\n" . self::sign($s);
-        return self::clean_text($t);
+        return TNAR_Tpl::budget($client, $sum, $s);
     }
 
-    /** Tin sắp hết ngân sách gửi admin */
+    /** Tin sắp hết ngân sách gửi admin cho 1 khách (mẫu admin, danh sách 1 khách) */
     public static function text_budget_admin($client, $sum, $s = null) {
-        $bal = (int) round($sum['balance']);
-        $need = TNAR_Calc::topup_amount($sum['balance'], $sum['burn']);
-        $t  = 'Cảnh báo ngân sách: ' . $client['name'] . ' (' . TNAR_DB::pay_code($client) . ")\n";
-        $t .= $bal < 0 ? '- Đang nợ: ' . self::m(-$bal) . "\n" : '- Số dư: ' . self::m($bal) . "\n- Còn chạy khoảng: " . self::days_txt($sum) . " ngày\n";
-        $t .= '- Chi phí TB/ngày (gồm phí + VAT): ' . self::m($sum['burn']) . "\n";
-        if ($need > 0) $t .= '- Nên nạp: ' . self::m($need) . "\n";
-        $t .= '- Khách đang nhận Zalo: ' . self::count_client($client['id']) . "\n";
-        $t .= 'Báo cáo: ' . TNAR_Report::url($client);
-        return self::clean_text($t);
+        $l = TNAR_Tpl::admin_budget(array(array('client' => $client, 'sum' => $sum)), $s);
+        return $l ? $l[0] : '';
     }
 
+    /** Tin xác nhận đã nhận tiền (mẫu "payment") */
     public static function text_payment($client, $date, $amount, $balance, $s = null) {
-        $t  = 'Em chào anh/chị ' . $client['name'] . ".\n";
-        $t .= 'Em đã nhận ' . self::m($amount) . ' ngày ' . date('d/m', strtotime($date)) . ', số dư hiện tại ' . self::m($balance) . ".\n";
-        if ($balance < 0) $t .= 'Hiện vẫn còn nợ ' . self::m(-$balance) . ", anh/chị bổ sung giúp em nhé.\n";
-        $t .= 'Xem chi tiết: ' . TNAR_Report::url($client) . "\nEm cảm ơn anh/chị!\n" . self::sign($s);
-        return self::clean_text($t);
+        return TNAR_Tpl::payment($client, $date, $amount, $balance, $s);
     }
 
     public static function text_monthly($client, $mo, $s = null) {
@@ -791,11 +768,19 @@ class TNAR_Zalo {
         return $n >= ($kind === 'group' ? self::FREE_GROUPS : self::FREE_USERS);
     }
 
+    /** Sự kiện thử của Zalo: {"event_name":"webhook.test","message":{date,message_id,text}} (có thể bọc trong result) */
+    public static function is_test_event($p) {
+        if (!is_array($p)) return false;
+        if (isset($p['result']) && is_array($p['result'])) $p = $p['result'];
+        return strtolower(trim(self::str($p['event_name'] ?? ''))) === 'webhook.test';
+    }
+
     public static function webhook(WP_REST_Request $req) {
         $raw = (string) $req->get_body();
         if (strlen($raw) > self::MAX_BODY) return new WP_Error('tnar_too_large', 'Payload quá lớn', array('status' => 413));
         $p = json_decode($raw, true, 64);
         update_option('tnar_zalo_last_hook', current_time('mysql'), false);
+        if (self::is_test_event($p)) return array('ok' => true); // "Kiểm tra webhook" của Zalo Bot Manager → 200, bỏ qua
         $m = self::parse_payload($p);
         if (!$m) { self::log_unknown($raw, 'Không đọc được chat_id'); return array('ok' => true); }
         if ($m['is_bot']) return array('ok' => true);
@@ -816,6 +801,7 @@ class TNAR_Zalo {
         $t = self::t(); $s = tnar_settings(); $now = current_time('mysql');
         $chat = $m['chat_id']; $kind = $m['kind']; $name = $m['name'];
         $sign = "\n" . self::sign($s);
+        $rctx = array('kind' => $kind);
         // Ghi nhận tương tác; người nhận bị tắt tự động vì lỗi gửi (đã chặn bot…) nay nhắn lại → bật lại
         $wpdb->query($wpdb->prepare("UPDATE $t SET last_msg_at = %s WHERE chat_id = %s AND status <> 'pending'", $now, $chat));
         $wpdb->query($wpdb->prepare("UPDATE $t SET status = 'active', err = NULL WHERE chat_id = %s AND status = 'off' AND err LIKE %s", $chat, 'auto:%'));
@@ -824,13 +810,13 @@ class TNAR_Zalo {
 
         if ($cmd && $cmd['cmd'] === 'stop') {
             $n = $wpdb->query($wpdb->prepare("UPDATE $t SET status = 'off', err = 'huy' WHERE chat_id = %s AND status = 'active'", $chat));
-            return $n ? 'Dạ em đã dừng gửi thông báo quảng cáo qua Zalo cho ' . ($kind === 'group' ? 'nhóm này' : 'anh/chị') . '. Muốn nhận lại, anh/chị nhắn lại tin DK như lúc đầu ạ.' . $sign : '';
+            return $n ? TNAR_Tpl::reply('reply_stop', $rctx, $s) : '';
         }
         if (!$cmd) {
             // Tin thường: người lạ nhắn riêng → Chờ gán (trả lời 1 lần). Trong nhóm hoặc người đã đăng ký → không làm gì.
             if ($kind === 'group' || $known) return '';
             list(, $new) = self::add_pending($chat, $kind, $name, $m['text']);
-            return $new ? 'Dạ em chào anh/chị. Để nhận thông báo quảng cáo, anh/chị nhắn đúng tin "DK <mã>" ghi ở trang báo cáo (nút "Nhận thông báo qua Zalo"). Em sẽ kiểm tra và xác nhận sớm ạ.' . $sign : '';
+            return $new ? TNAR_Tpl::reply('reply_unknown', $rctx, $s) : '';
         }
         if (self::dk_blocked($chat)) return '';
 
@@ -838,7 +824,7 @@ class TNAR_Zalo {
             if ($cmd['code'] !== '' && hash_equals(strtoupper(self::admin_code()), $cmd['code'])) {
                 if (self::limit_reached($chat, $kind)) { self::add_pending($chat, $kind, $name, $m['text']); return self::limit_text($kind) . $sign; }
                 self::attach($chat, $kind, $name, null, $m['text']);
-                return 'Đã đăng ký ' . ($kind === 'group' ? 'nhóm này' : 'anh/chị') . ' nhận thông báo quản trị (cảnh báo ngân sách mọi khách' . (!empty($s['zalo_t_stale']) ? ', dữ liệu ngừng cập nhật' : '') . ').' . $sign;
+                return TNAR_Tpl::reply('reply_admin_ok', $rctx, $s);
             }
             self::dk_blocked($chat, true); self::dk_global_blocked(true);
             if ($kind !== 'group') self::add_pending($chat, $kind, $name, $m['text']);
@@ -854,21 +840,14 @@ class TNAR_Zalo {
         if ($c && !empty($c['active']) && !$gblock && (!$strict || ($cmd['verify'] !== '' && hash_equals(self::verify_code($c), $cmd['verify'])))) {
             if (self::limit_reached($chat, $kind)) { self::add_pending($chat, $kind, $name, $m['text']); return self::limit_text($kind) . $sign; }
             self::attach($chat, $kind, $name, (int) $c['id'], $m['text']);
-            $t2 = 'Dạ em đã đăng ký ' . ($kind === 'group' ? 'nhóm này' : 'anh/chị') . ' nhận thông báo quảng cáo của ' . $c['name'] . '.';
-            $what = array();
-            if (!empty($s['zalo_t_budget'])) $what[] = 'khi ngân sách sắp hết';
-            if (!empty($s['zalo_t_payment'])) $what[] = 'khi em nhận được tiền';
-            if (!empty($s['zalo_t_monthly'])) $what[] = 'tổng kết mỗi tháng';
-            if ($what) $t2 .= ' Em sẽ nhắn ' . implode(', ', $what) . '.';
-            return $t2 . "\nXem báo cáo: " . TNAR_Report::url($c) . "\nMuốn dừng nhận, anh/chị nhắn HUY." . $sign;
+            return TNAR_Tpl::reply('reply_ok', $rctx + array('client' => $c), $s);
         }
         $wrong_verify = $c && $strict && $cmd['verify'] !== '' && !$gblock;
         if (!$c || $wrong_verify) { self::dk_blocked($chat, true); if ($strict) self::dk_global_blocked(true); }
         // Không khớp / thiếu số xác thực / mã trùng nhiều khách → Chờ gán (cả trong nhóm – để admin gán tay)
         self::add_pending($chat, $kind, $name, $m['text']);
         // Bật xác thực: trả lời GIỐNG NHAU dù mã có tồn tại hay không (không cho dò mã khách nào có thật)
-        if ($strict) return 'Dạ em đã nhận yêu cầu đăng ký. Anh/chị copy đúng tin DK (gồm cả dãy số) ở nút "Nhận thông báo qua Zalo" trên trang báo cáo để đăng ký ngay, hoặc chờ em kiểm tra và xác nhận ạ.' . $sign;
-        return 'Dạ em chưa tìm thấy mã "' . $cmd['code'] . '". Anh/chị copy đúng tin DK ở nút "Nhận thông báo qua Zalo" trên trang báo cáo, hoặc chờ em kiểm tra và xác nhận ạ.' . $sign;
+        return TNAR_Tpl::reply($strict ? 'reply_wrong_strict' : 'reply_wrong', $rctx + array('code' => $cmd['code']), $s);
     }
 
     private static function limit_text($kind) {
@@ -973,8 +952,9 @@ class TNAR_Zalo {
             $cid = (int) $c['id']; $who = $c['name'];
         }
         self::attach($sub['chat_id'], $sub['kind'], $sub['display_name'], $cid, $sub['last_text']);
-        $text = $cid ? 'Dạ em đã đăng ký ' . ($sub['kind'] === 'group' ? 'nhóm này' : 'anh/chị') . ' nhận thông báo quảng cáo của ' . $who . ". Xem báo cáo: " . TNAR_Report::url($c) . "\nMuốn dừng nhận, anh/chị nhắn HUY.\n" . self::sign()
-                     : 'Đã đăng ký nhận thông báo quản trị.' . "\n" . self::sign();
+        // 1.5.1: dùng chung mẫu "đăng ký thành công" với tin DK
+        $text = $cid ? TNAR_Tpl::reply('reply_ok', array('kind' => $sub['kind'], 'client' => $c))
+                     : TNAR_Tpl::reply('reply_admin_ok', array('kind' => $sub['kind']));
         $r = self::connected() ? self::send_chat($sub['chat_id'], $text, 'reply', $sub['display_name'], (int) $cid) : array('ok' => false);
         return array('ok' => true, 'msg' => 'Đã gán ' . ($sub['display_name'] ?: $sub['chat_id']) . ' cho ' . $who . '.' . ($r['ok'] ? ' Đã nhắn xác nhận.' : ' (Chưa nhắn xác nhận được – xem Nhật ký gửi.)'));
     }

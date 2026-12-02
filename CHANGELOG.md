@@ -1,5 +1,11 @@
 # Lịch sử phiên bản
 
+## 1.5.1
+- Tab Zalo: khung "Mẫu nội dung tin" – tự sửa tin sắp hết ngân sách (khách), tin tổng hợp gửi admin, xác nhận nhận tiền, tin bot trả lời DK/sai mã/HUY; biến tự điền; Xem trước, Gửi thử cho tôi, Khôi phục mẫu gốc.
+- Email dự phòng dùng chung nội dung với tin Zalo (tiêu đề sửa riêng); gợi ý nạp đủ chạy 15 ngày, khớp mã QR.
+- Admin nhận 1 tin gộp các khách sắp hết ngân sách; tin lỗi thì khách trong tin đó được gửi email dự phòng.
+- Bỏ qua tin kiểm tra webhook.test của Zalo.
+
 ## 1.5.0
 - Thông báo qua Zalo Bot: tab Zalo (kết nối bằng Bot Token, gửi tin thử, người nhận theo khách, chờ gán, nhật ký, đếm tin tháng).
 - Khách/nhóm Zalo đăng ký bằng tin "DK <MÃ> <6 số>" (số xác thực hiện trên trang báo cáo của khách).

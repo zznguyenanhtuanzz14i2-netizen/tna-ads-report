@@ -100,14 +100,25 @@ Chiến dịch chưa gán vẫn tốn tiền nhưng chưa tính cho ai → Tổn
 - **Chờ gán**: tin nhắn bot không khớp mã (tên hiển thị, nội dung, thời gian, gợi ý khách) → chọn khách hoặc *Admin* → **Gán** (bot nhắn xác nhận), hoặc **Bỏ qua**.
 - **Người nhận theo khách**: tin DK của từng khách, danh sách người/nhóm đang nhận → **Tắt/Bật**, **Xoá**. Người nhận đã chặn bot / không còn tương tác → tự đánh dấu *Không gửi được* (nhắn lại bot thì tự bật lại).
 - **Loại tin** (bật/tắt từng loại):
-  1. **Sắp hết ngân sách** (mặc định bật) – cùng điều kiện email cảnh báo: dưới số ngày đặt ở từng khách, tối đa 1 lần/khách/ngày, trong khung giờ ở tab Cài đặt (8–20h). Tin gồm số dư, còn chạy mấy ngày, số tiền nên nạp (đủ 15 ngày, như mã QR), STK, nội dung `NAP MÃ`, link báo cáo. Gửi khách (khi khách bật "Gửi cả cho khách") + admin. Tuỳ chọn gửi kèm ảnh QR (tốn gấp đôi hạn mức).
+  1. **Sắp hết ngân sách** (mặc định bật) – cùng điều kiện email cảnh báo: dưới số ngày đặt ở từng khách, tối đa 1 lần/khách/ngày, trong khung giờ ở tab Cài đặt (8–20h). Tin gồm số dư, còn chạy mấy ngày, số tiền nên nạp (đủ 15 ngày, như mã QR), STK, nội dung `NAP MÃ`, link báo cáo. Gửi khách (khi khách bật "Gửi cả cho khách") + admin (từ 1.5.1: admin nhận **1 tin gộp** mọi khách của lượt kiểm tra). Tuỳ chọn gửi kèm ảnh QR (tốn gấp đôi hạn mức).
   2. **Xác nhận đã nhận tiền** (mặc định bật) – khi có khoản mới (nhập tay, SePay, duyệt SePay, dán sao kê): "Em đã nhận X đ ngày dd/mm, số dư hiện tại Y đ". Không gửi khi sửa/xoá khoản, khoản âm; mặc định không gửi khoản có ngày cũ hơn 3 ngày (dán sao kê lùi ngày).
   3. **Tổng kết tháng** (mặc định tắt) – chi phí FB, Google, phí, VAT, kết quả, giá/KQ, số dư cuối + link tháng; gửi sau khi chốt sổ tháng (hoặc từ ngày 1 – tạm tính), 1 lần/khách/tháng.
   4. **Dữ liệu ngừng cập nhật / token lỗi** (mặc định tắt) – chỉ gửi admin.
-- **Email dự phòng**: gửi email cho khách khi Zalo lỗi hoặc khách chưa đăng ký Zalo (xác nhận nhận tiền, tổng kết tháng). Cảnh báo ngân sách: khách chưa đăng ký Zalo vẫn nhận email như cũ.
+- **Email dự phòng**: gửi email cho khách khi Zalo lỗi hoặc khách chưa đăng ký Zalo (xác nhận nhận tiền, tổng kết tháng). Cảnh báo ngân sách: khách chưa đăng ký Zalo vẫn nhận email như cũ. Từ 1.5.1 thân email = đúng nội dung tin Zalo (mục 13b).
 - **Hạn mức gói Free**: 50 người dùng/bot, 3.000 tin/tháng. Tab Zalo đếm số tin đã gửi trong tháng (đỏ khi ≥ 90%), số người/nhóm đã đăng ký. Đủ 3.000 tin thì plugin tự chuyển sang email (bỏ chặn bằng ô *Đã nâng gói*).
 - **Nhật ký gửi Zalo**: 50 tin gần nhất (thời gian, người nhận, khách, loại tin, OK/lỗi + mã lỗi). **Payload webhook lạ**: dữ liệu Zalo gửi tới mà plugin chưa đọc được – gửi cho người làm plugin để chỉnh.
 - Bot chỉ nhắn được cho người **đã từng nhắn bot**. Tin nhiều (cảnh báo hàng loạt, dán sao kê nhiều dòng) được gửi dần bằng cron → nên bật Cron thật (mục 15).
+
+## 13b. Mẫu nội dung tin (1.5.1)
+Tab **Zalo** → khung **Mẫu nội dung tin** (dưới *Cài đặt Zalo*). **Một mẫu chung cho mọi khách.** Chưa sửa thì tin y hệt bản 1.5.0.
+- Sửa được: **Sắp hết ngân sách – gửi khách** (+ tiêu đề email), **Sắp hết ngân sách – gửi admin** (+ tiêu đề email), **Xác nhận đã nhận tiền** (+ tiêu đề email), **Bot trả lời**: đăng ký thành công (khách / admin – dùng cả khi gán tay ở Chờ gán), sai/thiếu mã (2 ô: khi bật / tắt "Đăng ký an toàn"), người lạ nhắn tin thường, nhắn HUY. Tổng kết tháng và báo dữ liệu lỗi giữ nội dung mặc định.
+- **Biến** `{ten_bien}` hiện ngay dưới mỗi ô – bấm vào biến để chèn vào chỗ con trỏ, rê chuột để xem ý nghĩa. Hay dùng: `{ten_khach}` `{ma_khach}` `{so_du}` (âm khi nợ) `{so_du_abs}` `{dang_no}` ("Đang nợ X đ" hoặc rỗng) `{so_no}` `{so_du_con}` `{con_chay_ngay}` (0 khi nợ) `{con_chay_neu_du}` (rỗng khi nợ) `{tru_moi_ngay}` `{so_tien_nap}` `{tai_khoan}` `{ngan_hang}` `{stk}` `{chu_tk}` `{noi_dung_ck}` `{link_bao_cao}` `{so_tien_nhan}` `{ngay_nhan}` `{ngay_hom_nay}` `{ky_ten}` `{nguoi_nhan}` ("anh/chị" hoặc "nhóm này"). Số tiền dạng `1.234.567 đ`.
+- **Tự bỏ dòng**: dòng có biến mà mọi biến trong dòng đều rỗng thì bỏ cả dòng (không nợ → bỏ dòng `- Đang nợ: {so_no}`; chưa nhập số TK → bỏ dòng `{stk}`). Dòng có `{tai_khoan}`/`{ngan_hang}`/`{stk}`/`{chu_tk}` tự lặp cho TK1 và TK2.
+- **Tin admin gộp**: mỗi lượt kiểm tra (mỗi giờ) gom mọi khách sắp hết ngân sách vào 1 tin. Ô thứ nhất là phần đầu/cuối, danh sách khách thay vào `{danh_sach}`; ô *Mỗi khách* là mẫu cho từng khách, VD `{ten_khach}: còn {so_du}, chạy {con_chay_ngay} ngày`. Quá 2.000 ký tự thì tự tách thành nhiều tin.
+- Mỗi ô có: **Xem trước** (điền số thật của khách chọn ở ô *Xem trước với số thật của khách*, không gửi), **Gửi thử cho tôi** (gửi nội dung đang soạn tới người nhận admin qua Zalo, nhật ký ghi *Tin thử*; ô tiêu đề thì gửi email thử tới email admin), **Khôi phục mẫu gốc** (điền lại mẫu gốc, bấm **Lưu mẫu tin** để áp dụng). Ô để trống = dùng mẫu gốc.
+- Khi **Lưu mẫu tin**: báo biến gõ sai (VD `{so_duu}` – vẫn lưu, sẽ in nguyên văn), **không lưu** ô dài quá 2.000 ký tự sau khi điền thử, nhắc nếu tin hết ngân sách thiếu `{link_bao_cao}` hoặc `{so_tien_nap}` (vẫn lưu).
+- **Email dự phòng dùng chung nội dung**: thân email = đúng tin Zalo (link bấm được), tiêu đề lấy từ ô tiêu đề riêng.
+- Webhook: Zalo Bot Manager bấm "Kiểm tra webhook" (sự kiện `webhook.test`) → plugin trả 200 và bỏ qua, không ghi vào *Payload webhook lạ*.
 
 ## 14. Hằng ngày
 - **Tiền khách chuyển** → chọn khách, ngày, số tiền (gõ `5000000` tự thành `5.000.000`) → Thêm. Nhập số âm nếu hoàn/điều chỉnh.

@@ -11,48 +11,88 @@ class TNAR_Alert {
         if (!$force && ($hour < (int) $s['alert_hour_from'] || $hour >= (int) $s['alert_hour_to'])) return array();
 
         global $wpdb;
-        $sent = array(); $ct = TNAR_DB::t('clients');
+        $ct = TNAR_DB::t('clients');
+        $batch = array();
         foreach (TNAR_DB::clients(true) as $c) {
             $today = current_time('Y-m-d');
             $sum = TNAR_DB::summary($c);
             if (!self::should_alert($c, $sum, $today)) continue;
             // Giữ chỗ nguyên tử "đã cảnh báo hôm nay" TRƯỚC khi gửi: 2 lượt cron chạy song song chỉ 1 lượt gửi (Zalo + email)
             if (!$wpdb->query($wpdb->prepare("UPDATE $ct SET last_alert = %s WHERE id = %d AND (last_alert IS NULL OR last_alert <> %s)", $today, (int) $c['id'], $today))) continue;
-            $ok = false;
-            try { $ok = self::notify($c, $sum, $s); } catch (\Throwable $e) { $ok = false; }
-            if ($ok) $sent[] = $c['name'];
-            else { // không gửi được kênh nào → trả lại để lượt sau thử lại
-                if (empty($c['last_alert'])) $wpdb->query($wpdb->prepare("UPDATE $ct SET last_alert = NULL WHERE id = %d", (int) $c['id']));
-                else $wpdb->update($ct, array('last_alert' => $c['last_alert']), array('id' => (int) $c['id']));
-            }
+            $batch[] = array('client' => $c, 'sum' => $sum);
+        }
+        if (!$batch) return array();
+        $ok = array();
+        try { $ok = self::notify_batch($batch, $s); } catch (\Throwable $e) { $ok = array(); }
+        $sent = array();
+        foreach ($batch as $i => $it) {
+            $c = $it['client'];
+            if (!empty($ok[$i])) { $sent[] = $c['name']; continue; }
+            // không gửi được kênh nào → trả lại để lượt sau thử lại
+            if (empty($c['last_alert'])) $wpdb->query($wpdb->prepare("UPDATE $ct SET last_alert = NULL WHERE id = %d", (int) $c['id']));
+            else $wpdb->update($ct, array('last_alert' => $c['last_alert']), array('id' => (int) $c['id']));
         }
         if ($sent) update_option('tnar_alert_log', array('time' => current_time('mysql'), 'clients' => $sent), false);
         return $sent;
     }
 
-    /**
-     * Gửi cảnh báo 1 khách: Zalo (khách nếu "Gửi cả cho khách", và admin) + email.
-     * Email là dự phòng: admin không nhận email khi đã nhận Zalo; khách nhận email khi chưa đăng ký Zalo hoặc Zalo lỗi hết.
-     * Trả về true nếu gửi được ít nhất 1 kênh (→ đánh dấu đã gửi hôm nay).
-     */
+    /** Gửi cảnh báo 1 khách (giữ cho tương thích) → true nếu gửi được ít nhất 1 kênh */
     public static function notify($client, $sum, $s = null) {
+        $r = self::notify_batch(array(array('client' => $client, 'sum' => $sum)), $s);
+        return !empty($r[0]);
+    }
+
+    /**
+     * 1.5.1: Gửi cảnh báo cho 1 lượt nhiều khách.
+     * - Zalo khách: mỗi khách 1 tin (mẫu "budget"), nếu khách bật "Gửi cả cho khách".
+     * - Zalo admin: 1 tin GỘP mọi khách (mẫu admin; quá 2000 ký tự thì tách nhiều tin).
+     * - Email (dự phòng, khi bật cảnh báo email): khách chưa nhận Zalo → email nội dung y như tin Zalo khách;
+     *   admin chưa nhận Zalo → 1 email gộp, nội dung y như tin Zalo admin.
+     * Trả về mảng [index => bool đã gửi được ít nhất 1 kênh].
+     */
+    public static function notify_batch($items, $s = null) {
         if (!$s) $s = tnar_settings();
-        $zc = array('ok' => 0); $za = array('ok' => 0);
-        if (TNAR_Zalo::type_on('budget', $s)) {
-            if (!empty($client['alert_client'])) {
-                $photo = '';
-                if (!empty($s['zalo_budget_qr'])) { $top = TNAR_Report::topup($client, $sum, $s); if ($top) $photo = $top['banks'][0]['qr']; }
-                $zc = TNAR_Zalo::send_client($client['id'], TNAR_Zalo::text_budget($client, $sum, $s), 'budget', $photo);
+        $zon = TNAR_Zalo::type_on('budget', $s);
+        $zc = array(); $any = array();
+        foreach ($items as $i => $it) {
+            $client = $it['client']; $zc[$i] = 0; $any[$i] = false;
+            if ($zon && !empty($client['alert_client'])) {
+                try {
+                    $photo = '';
+                    if (!empty($s['zalo_budget_qr'])) { $top = TNAR_Report::topup($client, $it['sum'], $s); if ($top) $photo = $top['banks'][0]['qr']; }
+                    $zc[$i] = TNAR_Zalo::send_client($client['id'], TNAR_Zalo::text_budget($client, $it['sum'], $s), 'budget', $photo)['ok'];
+                } catch (\Throwable $e) { $zc[$i] = 0; }
             }
-            $za = TNAR_Zalo::send_admin(TNAR_Zalo::text_budget_admin($client, $sum, $s), 'budget');
+            if ($zc[$i] > 0) $any[$i] = true;
         }
-        $any = ($zc['ok'] + $za['ok']) > 0;
+        // Admin: tin gộp (có thể tách nhiều tin). Theo dõi TỪNG tin: tin nào gửi lỗi hết thì các khách trong tin đó
+        // coi như admin chưa nhận Zalo → vào email dự phòng (không bỏ sót khách khi tin 1 gửi được mà tin 2 lỗi/hết hạn mức).
+        $za_ok = array();
+        if ($zon) {
+            try {
+                $subs = TNAR_Zalo::subs('admin');
+                if ($subs) {
+                    foreach (TNAR_Tpl::admin_budget($items, $s, null, null, false, true) as $pt) {
+                        $r = 0;
+                        try { $r = TNAR_Zalo::send_to($subs, $pt['text'], 'budget')['ok']; } catch (\Throwable $e) { $r = 0; }
+                        if ($r > 0) foreach ($pt['idx'] as $i) $za_ok[$i] = true;
+                    }
+                }
+            } catch (\Throwable $e) { /* giữ các tin đã gửi được */ }
+            foreach ($za_ok as $i => $v) $any[$i] = true;
+        }
         if (!empty($s['alert_enabled'])) {
-            $to = array();
-            if ($za['ok'] === 0 && !empty($s['admin_email']) && is_email($s['admin_email'])) $to[] = $s['admin_email'];
-            if (!empty($client['alert_client']) && $zc['ok'] === 0) $to = array_merge($to, TNAR_Zalo::client_emails($client));
-            $to = array_values(array_unique($to));
-            if ($to && self::send($client, $sum, $s, $to)) $any = true;
+            foreach ($items as $i => $it) {
+                if (empty($it['client']['alert_client']) || $zc[$i] > 0) continue;
+                $to = TNAR_Zalo::client_emails($it['client']);
+                try { if ($to && self::send($it['client'], $it['sum'], $s, $to)) $any[$i] = true; } catch (\Throwable $e) {}
+            }
+            $miss = array_diff_key($items, $za_ok); // khách admin chưa nhận được qua Zalo
+            if ($miss && !empty($s['admin_email']) && is_email($s['admin_email'])) {
+                if (TNAR_Zalo::email($s['admin_email'], TNAR_Tpl::admin_budget_subject($miss, $s), TNAR_Tpl::admin_budget($miss, $s, null, null, true))) {
+                    foreach ($miss as $i => $it) $any[$i] = true;
+                }
+            }
         }
         return $any;
     }
@@ -77,39 +117,15 @@ class TNAR_Alert {
         return array_values(array_unique($to));
     }
 
-    /** Email cảnh báo. $to = null → admin + email khách (nếu "Gửi cả cho khách") như bản cũ */
+    /**
+     * Email cảnh báo 1 khách – 1.5.1: dùng chung nội dung tin Zalo gửi khách (mẫu "budget") + tiêu đề mẫu "budget_subject".
+     * $to = null → admin + email khách (nếu "Gửi cả cho khách") như bản cũ (gửi thử ở form khách).
+     */
     public static function send($client, $sum, $s = null, $to = null) {
         if (!$s) $s = tnar_settings();
         if ($to === null) $to = self::recipients($client, $s);
         if (!$to) return false;
-
-        $days  = $sum['days_left'];
-        $money = function ($v) { return number_format((float) $v, 0, ',', '.') . ' đ'; };
-        $link  = TNAR_Report::url($client);
-        $need  = TNAR_Calc::topup_amount($sum['balance'], $sum['burn'], 7); // gợi ý nạp đủ chạy 7 ngày (làm tròn lên 100.000, cùng công thức QR)
-
-        $subject = $sum['balance'] < 0
-            ? sprintf('[Hết ngân sách] Quảng cáo %s đang nợ %s', $client['name'], $money(-$sum['balance']))
-            : ($sum['balance'] == 0 ? sprintf('[Hết ngân sách] Quảng cáo %s đã hết số dư', $client['name'])
-            : sprintf('[Sắp hết ngân sách] Quảng cáo %s còn khoảng %s ngày', $client['name'], number_format($days, 1, ',', '.')));
-
-        $body  = '<div style="font-family:Arial,sans-serif;font-size:15px;color:#222;line-height:1.6">';
-        $body .= '<p>Chào anh/chị <b>' . esc_html($client['name']) . '</b>,</p>';
-        $body .= '<p>' . ($sum['balance'] < 0 ? 'Ngân sách quảng cáo đã hết và đang nợ.' : 'Ngân sách quảng cáo hiện tại sắp hết.') . ' Thông tin tạm tính tới hôm nay:</p>';
-        $body .= '<table cellpadding="8" style="border-collapse:collapse;border:1px solid #ddd">';
-        $body .= '<tr><td style="border:1px solid #ddd">Số dư hiện tại</td><td style="border:1px solid #ddd"><b style="color:' . ($sum['balance'] < 0 ? '#c00' : '#222') . '">' . $money($sum['balance']) . '</b></td></tr>';
-        $body .= '<tr><td style="border:1px solid #ddd">Chi phí trung bình/ngày (đã gồm phí + VAT)</td><td style="border:1px solid #ddd">' . $money($sum['burn']) . '</td></tr>';
-        if ($sum['balance'] < 0) $body .= '<tr><td style="border:1px solid #ddd">Tình trạng</td><td style="border:1px solid #ddd"><b style="color:#c00">Đang nợ ' . $money(-$sum['balance']) . '</b></td></tr>';
-        else $body .= '<tr><td style="border:1px solid #ddd">Ước tính còn chạy được</td><td style="border:1px solid #ddd"><b>' . ($days <= 0 ? '0 ngày' : number_format($days, 1, ',', '.') . ' ngày') . '</b></td></tr>';
-        if ($need > 0) {
-            $body .= '<tr><td style="border:1px solid #ddd">Gợi ý nạp thêm (đủ chạy 7 ngày)</td><td style="border:1px solid #ddd"><b>' . $money($need) . '</b></td></tr>';
-        }
-        $body .= '</table>';
-        $body .= '<p>Xem báo cáo chi tiết: <a href="' . esc_url($link) . '">' . esc_html($link) . '</a></p>';
-        $body .= '<p>Anh/chị vui lòng chuyển khoản bổ sung để quảng cáo không bị gián đoạn.</p>';
-        $body .= '<p>Trân trọng,<br>' . esc_html(get_bloginfo('name')) . '</p></div>';
-
-        return wp_mail($to, $subject, $body, array('Content-Type: text/html; charset=UTF-8'));
+        return TNAR_Zalo::email($to, TNAR_Tpl::budget_subject($client, $sum, $s), TNAR_Tpl::budget($client, $sum, $s));
     }
 
     /* ---------- Cảnh báo dữ liệu ngừng cập nhật ---------- */

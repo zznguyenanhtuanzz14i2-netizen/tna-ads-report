@@ -2,7 +2,7 @@
 /**
  * Plugin Name: TNA Ads Report – Báo cáo chi phí quảng cáo
  * Description: Báo cáo chi phí Facebook Ads + Google Ads cho từng khách: chi phí, phí dịch vụ, VAT, tiền khách chuyển, số dư chốt theo tháng, cảnh báo sắp hết ngân sách qua email và Zalo Bot.
- * Version: 1.5.0
+ * Version: 1.5.1
  * Author: Tuấn Nguyễn Ads
  * Text Domain: tna-ads-report
  * Requires PHP: 7.4
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('TNAR_VERSION', '1.5.0');
+define('TNAR_VERSION', '1.5.1');
 define('TNAR_FILE', __FILE__);
 define('TNAR_DIR', plugin_dir_path(__FILE__));
 define('TNAR_URL', plugin_dir_url(__FILE__));
@@ -23,6 +23,7 @@ require_once TNAR_DIR . 'includes/class-meta.php';
 require_once TNAR_DIR . 'includes/class-rest.php';
 require_once TNAR_DIR . 'includes/class-alert.php';
 require_once TNAR_DIR . 'includes/class-zalo.php';
+require_once TNAR_DIR . 'includes/class-tpl.php';
 require_once TNAR_DIR . 'includes/class-report.php';
 require_once TNAR_DIR . 'includes/class-service.php';
 require_once TNAR_DIR . 'includes/class-front.php';
