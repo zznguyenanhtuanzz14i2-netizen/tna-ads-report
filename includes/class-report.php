@@ -49,6 +49,21 @@ class TNAR_Report {
         return number_format(round((float) $v), 0, ',', '.');
     }
 
+    /** Số kết quả hiển thị (chuyển đổi Google có thể lẻ): làm tròn 2 chữ số – Giá/KQ chia cho đúng số này */
+    public static function kq_num($v) {
+        return round((float) $v, 2);
+    }
+
+    /** 12 | 2,33 | 2,5 (tối đa 2 chữ số thập phân khi lẻ) */
+    public static function kq_fmt($v) {
+        $v = self::kq_num($v);
+        if (abs($v - round($v)) < 0.005) return number_format(round($v), 0, ',', '.');
+        return rtrim(rtrim(number_format($v, 2, ',', '.'), '0'), ',');
+    }
+
+    /** "Tháng 11/2026" */
+    public static function vn_month($m) { return 'Tháng ' . (int) substr($m, 5, 2) . '/' . substr($m, 0, 4); }
+
     /**
      * Thông tin nạp tiền VietQR của khách. null = chưa cấu hình tài khoản nhận.
      * ['amount' => số gợi ý đủ chạy 15 ngày (0 = không điền), 'content' => 'NAP MÃ', 'banks' => [[i,bin,bank,acc,name,qr], ...] (TK ưu tiên của khách đứng đầu)]
@@ -84,8 +99,12 @@ class TNAR_Report {
         $amount  = TNAR_Calc::topup_amount($sum['balance'], $sum['burn']);
         $content = 'NAP ' . TNAR_DB::pay_code($client);
         $t  = 'Em chào anh/chị ' . $client['name'] . '. Em gửi cập nhật ngân sách quảng cáo đến ' . current_time('d/m') . ":\n";
-        $t .= '- Số dư hiện tại: ' . $m($bal) . ($bal < 0 ? ' (đang thiếu ' . $m(-$bal) . ')' : '') . "\n";
-        $t .= '- Ước tính còn chạy: ' . $days . " ngày\n";
+        if ($bal < 0) {
+            $t .= '- Hiện anh/chị đang nợ: ' . $m(-$bal) . "\n";
+        } else {
+            $t .= '- Số dư hiện tại: ' . $m($bal) . "\n";
+            $t .= '- Ước tính còn chạy: ' . $days . " ngày\n";
+        }
         $t .= $amount > 0
             ? 'Để quảng cáo chạy liên tục, anh/chị chuyển giúp em ' . $m($amount) . ', nội dung: ' . $content . ".\n"
             : 'Để quảng cáo chạy liên tục, anh/chị chuyển khoản giúp em với nội dung: ' . $content . ".\n";
@@ -111,12 +130,15 @@ class TNAR_Report {
         $sf    = max($from, TNAR_Calc::start_date($client));
         $daily = $sf > $to ? array() : TNAR_DB::daily($client['id'], $sf, $to);
         $camps = $sf > $to ? array() : TNAR_DB::campaigns($client['id'], $sf, $to);
-        $res   = $sf > $to ? array('msgs' => 0, 'leads' => 0, 'calls' => 0, 'conv' => 0, 'total' => 0) : TNAR_DB::results($client['id'], $sf, $to);
+        $res   = $sf > $to ? array('msgs' => 0, 'leads' => 0, 'calls' => 0, 'gcalls' => 0, 'conv' => 0, 'total' => 0) : TNAR_DB::results($client['id'], $sf, $to);
         $pf    = max($from, $client['start_month'] . '-01'); // tiền nạp trong tháng bắt đầu vẫn tính
         $pays  = $pf > $to ? array() : TNAR_DB::payments($client['id'], $pf, $to, 1000);
         $top   = self::topup($client, $sum, $s);
+        $ck_all = TNAR_DB::closings($client['id']);
         $dt    = TNAR_DB::data_time($client['id']);
         $warn  = $sum['days_left'] !== null && $sum['days_left'] < (float) $client['alert_days'];
+        $stale = $dt && (strtotime(current_time('mysql')) - strtotime($dt)) > TNAR_Alert::STALE_HOURS * 3600;
+        $kq_total = self::kq_num($res['total']);
         $zalo  = (string) ($s['zalo_phone'] ?? ''); $call = (string) ($s['call_phone'] ?? '');
 
         // Dữ liệu biểu đồ: theo ngày nếu ≤ 92 ngày, theo tháng nếu dài hơn
@@ -138,8 +160,14 @@ class TNAR_Report {
 
         $vn_month = function ($m) { list($y, $mm) = explode('-', $m); return 'Tháng ' . (int) $mm . '/' . $y; };
         $pct = function ($r) { return rtrim(rtrim(number_format($r, 2, '.', ''), '0'), '.') . '%'; };
-        $fee_label = ($client['fee_type'] === 'fixed')
-            ? 'Phí dịch vụ (cố định ' . self::money($client['fee_fixed']) . '/tháng)'
+        // Tháng đã chốt: nhãn phí/VAT theo tham số lúc chốt (khách có thể đã đổi cách tính phí sau đó)
+        $fc = $client; $vat_shown = $s['vat_rate'];
+        if ($row && $row['closed'] !== '' && isset($ck_all[$mo])) {
+            list($fc, $fs) = TNAR_Calc::closing_params($ck_all[$mo], $client, $s);
+            $vat_shown = $fs['vat_rate'];
+        }
+        $fee_label = (($fc['fee_type'] ?? 'percent') === 'fixed')
+            ? 'Phí dịch vụ (cố định ' . self::money($fc['fee_fixed']) . '/tháng)'
             : 'Phí dịch vụ (' . ($row ? $pct($row['fee_rate']) : (implode(' / ', array_map($pct, $rs['rates'])) ?: '%')) . ')';
         $base = self::url($client);
         $hidden = get_option('permalink_structure') ? array() : array('tnar_token' => $client['token']);
@@ -156,9 +184,9 @@ class TNAR_Report {
 header{margin-bottom:12px}
 h1{font-size:22px;margin:0;line-height:1.3}.sub{color:var(--muted);font-size:13px}
 .hero{display:grid;grid-template-columns:1fr auto auto;gap:14px 28px;align-items:center;background:linear-gradient(135deg,#0b5cff,#083ea8);color:#fff;border-radius:16px;padding:18px 22px;margin-bottom:14px}
-.hero.neg{background:linear-gradient(135deg,#d93025,#9c150b)}
+.hero.neg{background:linear-gradient(135deg,#d93025,#9c150b);color:#fff!important}
 .hero .k{font-size:13px;opacity:.88}.hero .hv{font-size:30px;font-weight:800;line-height:1.2;white-space:nowrap}
-.hero .owe{display:inline-block;margin-top:6px;background:#fff;color:var(--red);font-weight:700;font-size:13px;padding:2px 10px;border-radius:20px;white-space:nowrap}
+.hero .owe{display:inline-block;background:#fff;color:var(--red);font-weight:800;font-size:19px;padding:2px 12px;border-radius:20px;white-space:nowrap}
 .hero .hd{font-size:21px;font-weight:700;white-space:nowrap}.hero .hd.low{display:inline-block;background:#ffe08a;color:#5c3b00;border-radius:8px;padding:0 8px}.hero .hn{font-size:12px;opacity:.85}
 .btn-top{background:#fff;color:var(--accent);border:0;border-radius:12px;padding:12px 26px;font:inherit;font-size:16px;font-weight:800;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.18);white-space:nowrap}
 .hero.neg .btn-top{color:var(--red)}.btn-top.red{background:var(--red);color:#fff;box-shadow:none;padding:8px 18px;font-size:15px;margin-top:8px}
@@ -178,7 +206,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:8px 6px;b
 th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}th{color:var(--muted);font-weight:600;font-size:13px}
 td{white-space:nowrap}td:nth-child(2){white-space:normal}
 .tag{display:inline-block;font-size:11px;font-weight:700;padding:2px 7px;border-radius:20px;color:#fff}.tag.meta{background:var(--fb)}.tag.google{background:var(--gg)}
-.calc td{text-align:right}.calc td:first-child{text-align:left;white-space:normal}.calc tr.total td{font-weight:700;border-top:2px solid var(--text)}
+.calc td{text-align:right}.calc td+td{white-space:nowrap}.calc td:first-child{text-align:left;white-space:normal}.calc tr.total td{font-weight:700;border-top:2px solid var(--text)}
 .scroll{overflow-x:auto}footer{color:var(--muted);font-size:12px;text-align:center;margin-top:24px}
 .nochart{color:var(--muted);text-align:center;padding:30px 10px;margin:0;background:#f7f8fb;border-radius:10px}
 .topup{border:2px solid var(--accent)}.topup[hidden]{display:none}.top-h{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}.top-h h2{margin:0}
@@ -191,6 +219,8 @@ td{white-space:nowrap}td:nth-child(2){white-space:normal}
 .pay .big{font-size:20px;font-weight:800;color:var(--accent);letter-spacing:.3px}
 .cp{border:1px solid var(--accent);background:#fff;color:var(--accent);border-radius:8px;padding:3px 10px;font:inherit;font-size:12px;font-weight:700;cursor:pointer;margin-left:6px;vertical-align:middle}
 .tip{color:var(--muted);font-size:13px;margin:12px 0}
+.stale{background:#fff4c2;border:1px solid #f0d36b;color:#5c4700;border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:14px}
+.calc .adj td{color:#8a4b00}.calc small{color:var(--muted);font-weight:400}.calc small a{color:var(--accent)}.lock{display:inline-block;font-size:12px;font-weight:600;background:#fff1e0;color:#a35b00;border-radius:20px;padding:1px 9px;margin-left:6px;vertical-align:middle}
 <?php echo TNAR_Range::css(); ?>
 @media(max-width:600px){
 .wrap{padding:16px 12px 48px}h1{font-size:20px}
@@ -213,15 +243,20 @@ table.camps td:not([colspan]):not(:nth-child(2))::before{display:block;font-size
   <h1><?php echo esc_html($client['name']); ?></h1>
   <div class="sub">Báo cáo chi phí quảng cáo · <?php echo $dt ? 'Số liệu cập nhật lúc <b>' . esc_html(date('H:i d/m', strtotime($dt))) . '</b>' : 'chưa có số liệu đồng bộ'; ?></div>
 </header>
+<?php if ($stale) : ?><div class="stale">Số liệu đang được cập nhật, có thể chậm hơn thực tế vài giờ (cập nhật gần nhất lúc <b><?php echo esc_html(date('H:i d/m', strtotime($dt))); ?></b>). Em sẽ kiểm tra và cập nhật sớm nhất.</div><?php endif; ?>
 
 <div class="hero<?php echo $sum['balance'] < 0 ? ' neg' : ''; ?>">
-  <div class="hero-main"><div class="k">Số dư hiện tại</div><div class="hv"><?php echo esc_html(self::money($sum['balance'])); ?></div><?php if ($sum['balance'] < 0) : ?><div class="owe">Đang thiếu <?php echo esc_html(self::money(-$sum['balance'])); ?></div><?php endif; ?></div>
+  <div class="hero-main"><div class="k">Số dư hiện tại</div><div class="hv"><?php echo esc_html(self::money($sum['balance'])); ?></div></div>
+  <?php if ($sum['balance'] < 0) : ?>
+  <div class="hero-days"><div class="k">Tình trạng</div><div class="hd"><span class="owe">Đang nợ <?php echo esc_html(self::money(-$sum['balance'])); ?></span></div><div class="hn">vui lòng nạp thêm để quảng cáo chạy tiếp</div></div>
+  <?php else : ?>
   <div class="hero-days"><div class="k">Còn chạy</div><div class="hd<?php echo $warn ? ' low' : ''; ?>"><?php echo $sum['days_left'] === null ? '—' : esc_html(number_format(max(0, $sum['days_left']), 1, ',', '.') . ' ngày'); ?></div><div class="hn"><?php echo $sum['days_left'] === null ? 'chưa có chi tiêu 7 ngày qua' : 'theo TB 7 ngày (đã gồm phí + VAT)'; ?></div></div>
+  <?php endif; ?>
   <?php if ($top) : echo $topbtn(); elseif ($zalo || $call) : ?><div class="contact"><?php if ($zalo) : ?><a class="zl" href="https://zalo.me/<?php echo esc_attr($zalo); ?>" target="_blank" rel="noopener">Nhắn Zalo</a><?php endif; ?><?php if ($call) : ?><a class="cl" href="tel:<?php echo esc_attr($call); ?>">Gọi</a><?php endif; ?></div><?php endif; ?>
 </div>
 
 <?php if ($warn) : ?>
-<div class="alert"><?php if ($sum['balance'] <= 0) : ?><b>Đã hết ngân sách:</b> số dư hiện tại <?php echo esc_html(self::money($sum['balance'])); ?><?php echo $sum['balance'] < 0 ? ' (đang thiếu ' . esc_html(self::money(-$sum['balance'])) . ')' : ''; ?>. Vui lòng chuyển khoản bổ sung để quảng cáo không bị gián đoạn.<?php else : ?><b>Sắp hết ngân sách:</b> số dư hiện tại <?php echo esc_html(self::money($sum['balance'])); ?>, ước tính chỉ còn chạy được khoảng <b><?php echo esc_html(number_format($sum['days_left'], 1, ',', '.')); ?> ngày</b>. Vui lòng chuyển khoản bổ sung để quảng cáo không bị gián đoạn.<?php endif; ?><?php echo $top ? '<div>' . $topbtn('red') . '</div>' : ''; ?></div>
+<div class="alert"><?php if ($sum['balance'] <= 0) : ?><b>Đã hết ngân sách:</b> số dư hiện tại <?php echo esc_html(self::money($sum['balance'])); ?><?php echo $sum['balance'] < 0 ? ' (đang nợ ' . esc_html(self::money(-$sum['balance'])) . ')' : ''; ?>. Vui lòng chuyển khoản bổ sung để quảng cáo không bị gián đoạn.<?php else : ?><b>Sắp hết ngân sách:</b> số dư hiện tại <?php echo esc_html(self::money($sum['balance'])); ?>, ước tính chỉ còn chạy được khoảng <b><?php echo esc_html(number_format($sum['days_left'], 1, ',', '.')); ?> ngày</b>. Vui lòng chuyển khoản bổ sung để quảng cáo không bị gián đoạn.<?php endif; ?><?php echo $top ? '<div>' . $topbtn('red') . '</div>' : ''; ?></div>
 <?php endif; ?>
 
 <?php if ($top) : ?>
@@ -254,29 +289,39 @@ table.camps td:not([colspan]):not(:nth-child(2))::before{display:block;font-size
   <div class="card"><div class="k">Khách đã chuyển</div><div class="v pos"><?php echo esc_html(self::money($rs['paid'])); ?></div></div>
 </div>
 <?php if ($client['fee_type'] !== 'fixed' && ($client['fee_percent'] === null || $client['fee_percent'] === '') && $to >= substr($today, 0, 7) . '-01') : ?>
-<p class="note">* Mức phí dịch vụ tháng này tạm tính theo chi phí đã chạy (<?php echo esc_html((float) $s['fee_low']); ?>% nếu dưới <?php echo esc_html(self::money($s['tier_threshold'])); ?>, <?php echo esc_html((float) $s['fee_high']); ?>% nếu từ mức này trở lên) và được chốt vào cuối tháng.</p>
+<p class="note">* Mức phí dịch vụ tháng này tạm tính theo chi phí đã chạy (<?php echo esc_html((float) $s['fee_low']); ?>% nếu dưới <?php echo esc_html(self::money($s['tier_threshold'])); ?>, <?php echo esc_html((float) $s['fee_high']); ?>% nếu từ mức này trở lên) và được chốt khi em chốt sổ tháng (đầu tháng sau). Nếu sau khi chốt Facebook/Google cập nhật lại chi phí của tháng đã chốt, phần chênh lệch sẽ ghi thành dòng "Điều chỉnh" ở tháng kế tiếp.</p>
 <?php endif; ?>
 
 <div class="box"><h2>Kết quả <small>(<?php echo esc_html($rg['label']); ?>)</small></h2>
 <div class="grid res">
   <div class="card"><div class="k">Tin nhắn</div><div class="v"><?php echo esc_html(self::num($res['msgs'])); ?></div></div>
   <div class="card"><div class="k">Lead form</div><div class="v"><?php echo esc_html(self::num($res['leads'])); ?></div></div>
-  <div class="card"><div class="k">Cuộc gọi</div><div class="v"><?php echo esc_html(self::num($res['calls'])); ?></div></div>
-  <div class="card"><div class="k">Chuyển đổi Google</div><div class="v"><?php echo esc_html(self::num($res['conv'])); ?></div></div>
-  <div class="card hl"><div class="k">Tổng kết quả</div><div class="v"><?php echo esc_html(self::num($res['total'])); ?></div></div>
-  <div class="card"><div class="k">Giá mỗi kết quả</div><div class="v"><?php echo $res['total'] > 0 ? esc_html(self::money($rs['spend'] / $res['total'])) : '—'; ?></div></div>
+  <div class="card"><div class="k">Cuộc gọi Facebook</div><div class="v"><?php echo esc_html(self::num($res['calls'])); ?></div></div>
+  <div class="card"><div class="k">Chuyển đổi Google</div><div class="v"><?php echo esc_html(self::kq_fmt($res['conv'])); ?></div><?php if ($res['gcalls'] > 0) : ?><div class="k" style="margin-top:4px">trong đó/kèm cuộc gọi: <?php echo esc_html(self::num($res['gcalls'])); ?></div><?php endif; ?></div>
+  <div class="card hl"><div class="k">Tổng kết quả</div><div class="v"><?php echo esc_html(self::kq_fmt($kq_total)); ?></div></div>
+  <div class="card"><div class="k">Giá mỗi kết quả</div><div class="v"><?php echo $kq_total > 0 ? esc_html(self::money($rs['spend'] / $kq_total)) : '—'; ?></div></div>
 </div>
-<p class="note">* Số kết quả do Facebook/Google báo, có thể cập nhật trễ. Giá mỗi kết quả = chi phí quảng cáo ÷ tổng kết quả (chưa gồm phí dịch vụ, VAT).</p></div>
+<p class="note">* Số kết quả do Facebook/Google báo, có thể cập nhật trễ. Giá mỗi kết quả = chi phí quảng cáo ÷ tổng kết quả (chưa gồm phí dịch vụ, VAT). Bên Google chỉ tính chuyển đổi; số cuộc gọi Google chỉ để tham khảo, không cộng thêm.</p></div>
 
-<?php if ($row) : ?>
-<div class="box"><h2>Bảng tính <?php echo esc_html(mb_strtolower($vn_month($mo))); ?></h2>
+<?php if ($row) :
+    $prev_mo = date('Y-m', strtotime($mo . '-01 -1 month'));
+    $prev_url = add_query_arg(array_merge($hidden, array('m1' => $prev_mo, 'm2' => $prev_mo)), $base);
+    $open_note = '';
+    if ($mo === $client['start_month']) { if ($row['opening']) $open_note = $row['opening'] < 0 ? 'nợ đầu kỳ' : 'số dư đầu kỳ'; }
+    elseif ($row['opening'] < 0) $open_note = 'nợ chuyển từ tháng trước – <a href="' . esc_url($prev_url) . '">xem ' . esc_html(mb_strtolower(self::vn_month($prev_mo))) . '</a>';
+    elseif ($row['opening'] > 0) $open_note = 'chuyển từ tháng trước';
+?>
+<div class="box"><h2>Bảng tính <?php echo esc_html(mb_strtolower($vn_month($mo))); ?><?php if ($row['closed'] !== '') : ?><span class="lock">Đã chốt sổ<?php echo strlen($row['closed']) > 9 ? ' ' . esc_html(date('d/m/Y', strtotime($row['closed']))) : ''; ?></span><?php elseif ($mo < $sum['month']) : ?> <small style="font-weight:400;color:var(--muted)">(chưa chốt sổ – tạm tính)</small><?php endif; ?></h2>
 <table class="calc">
-<tr><td>Số dư đầu tháng</td><td class="<?php echo $row['opening'] < 0 ? 'neg' : ''; ?>"><?php echo esc_html(self::money($row['opening'])); ?></td></tr>
+<tr><td>Số dư đầu tháng<?php echo $open_note ? ' <small>(' . $open_note . ')</small>' : ''; ?></td><td class="<?php echo $row['opening'] < 0 ? 'neg' : ''; ?>"><?php echo esc_html(self::money($row['opening'])); ?></td></tr>
 <tr><td>(+) Khách chuyển trong tháng</td><td><?php echo esc_html(self::money($row['paid'])); ?></td></tr>
 <tr><td>Chi phí Facebook</td><td><?php echo esc_html(self::money($rs['fb'])); ?></td></tr>
 <tr><td>Chi phí Google</td><td><?php echo esc_html(self::money($rs['gg'])); ?></td></tr>
 <tr><td><?php echo esc_html($fee_label); ?></td><td><?php echo esc_html(self::money($row['fee'])); ?></td></tr>
-<tr><td>VAT <?php echo esc_html((float) $s['vat_rate']); ?>% (trên chi phí quảng cáo)</td><td><?php echo esc_html(self::money($row['vat'])); ?></td></tr>
+<tr><td>VAT <?php echo esc_html((float) $vat_shown); ?>% (trên chi phí quảng cáo)</td><td><?php echo esc_html(self::money($row['vat'])); ?></td></tr>
+<?php foreach ($row['adjust'] as $it) : ?>
+<tr class="adj"><td>Điều chỉnh <?php echo esc_html(mb_strtolower(self::vn_month($it['month']))); ?> <small>(chi phí/tiền chuyển của tháng đã chốt được cập nhật sau khi chốt)</small></td><td><?php echo esc_html(($it['amount'] > 0 ? '+' : '') . self::money($it['amount'])); ?></td></tr>
+<?php endforeach; ?>
 <tr><td>(−) Tổng phải thu</td><td><?php echo esc_html(self::money($row['total'])); ?></td></tr>
 <tr class="total"><td><?php echo $is_current ? 'Số dư hiện tại' : 'Số dư cuối tháng (chuyển sang tháng sau)'; ?></td><td class="<?php echo $row['closing'] < 0 ? 'neg' : ''; ?>"><?php echo esc_html(self::money($row['closing'])); ?></td></tr>
 </table></div>
@@ -287,6 +332,9 @@ table.camps td:not([colspan]):not(:nth-child(2))::before{display:block;font-size
 <tr><td>Chi phí Google</td><td><?php echo esc_html(self::money($rs['gg'])); ?></td></tr>
 <tr><td><?php echo esc_html($fee_label); ?></td><td><?php echo esc_html(self::money($rs['fee'])); ?></td></tr>
 <tr><td>VAT <?php echo esc_html((float) $s['vat_rate']); ?>% (trên chi phí quảng cáo)</td><td><?php echo esc_html(self::money($rs['vat'])); ?></td></tr>
+<?php foreach ($rs['adjust'] as $it) : ?>
+<tr class="adj"><td>Điều chỉnh <?php echo esc_html(mb_strtolower(self::vn_month($it['month']))); ?> <small>(tháng đã chốt được cập nhật sau khi chốt)</small></td><td><?php echo esc_html(($it['amount'] > 0 ? '+' : '') . self::money($it['amount'])); ?></td></tr>
+<?php endforeach; ?>
 <tr class="total"><td>Tổng phải thu trong khoảng</td><td><?php echo esc_html(self::money($rs['total'])); ?></td></tr>
 <tr><td>Khách đã chuyển trong khoảng</td><td><?php echo esc_html(self::money($rs['paid'])); ?></td></tr>
 </table>
@@ -302,14 +350,14 @@ table.camps td:not([colspan]):not(:nth-child(2))::before{display:block;font-size
 <?php foreach ($camps as $c) :
     $ctr = $c['impressions'] > 0 ? $c['clicks'] / $c['impressions'] * 100 : 0;
     $cpc = $c['clicks'] > 0 ? $c['spend'] / $c['clicks'] : 0;
-    $kq  = TNAR_DB::result_total($c);
+    $kq  = self::kq_num(TNAR_DB::result_total($c));
     $kq_title = $c['platform'] === 'meta'
         ? 'Tin nhắn ' . self::num($c['msgs']) . ' · Lead ' . self::num($c['leads']) . ' · Gọi ' . self::num($c['calls'])
-        : 'Chuyển đổi ' . self::num($c['conv']) . ' · Gọi ' . self::num($c['calls']); ?>
+        : 'Chuyển đổi ' . self::kq_fmt($c['conv']) . ' · Cuộc gọi (tham khảo, không cộng) ' . self::num($c['calls']); ?>
 <tr><td><span class="tag <?php echo esc_attr($c['platform']); ?>"><?php echo $c['platform'] === 'meta' ? 'Facebook' : 'Google'; ?></span></td>
 <td><?php echo esc_html($c['campaign_name'] ?: $c['campaign_id']); ?></td>
 <td><?php echo esc_html(self::money($c['spend'])); ?></td>
-<td title="<?php echo esc_attr($kq_title); ?>"><?php echo $kq > 0 ? esc_html(self::num($kq)) : '—'; ?></td>
+<td title="<?php echo esc_attr($kq_title); ?>"><?php echo $kq > 0 ? esc_html(self::kq_fmt($kq)) : '—'; ?></td>
 <td><?php echo $kq > 0 ? esc_html(self::money($c['spend'] / $kq)) : '—'; ?></td>
 <td><?php echo esc_html(number_format($c['impressions'], 0, ',', '.')); ?></td>
 <td><?php echo esc_html(number_format($c['clicks'], 0, ',', '.')); ?></td>
@@ -322,7 +370,8 @@ table.camps td:not([colspan]):not(:nth-child(2))::before{display:block;font-size
 <tr><th>Ngày</th><th>Ghi chú</th><th>Số tiền</th></tr>
 <?php if (!$pays) : ?><tr><td colspan="3" style="text-align:center;color:#6b7385">Chưa có</td></tr><?php endif; ?>
 <?php foreach ($pays as $p) : ?>
-<tr><td><?php echo esc_html(date('d/m/Y', strtotime($p['pay_date']))); ?></td><td><?php echo esc_html($p['note']); ?></td><td><?php echo esc_html(self::money($p['amount'])); ?></td></tr>
+<?php $late = isset($ck_all[substr($p['pay_date'], 0, 7)]) && $p['created_at'] > $ck_all[substr($p['pay_date'], 0, 7)]['closed_at']; ?>
+<tr><td><?php echo esc_html(date('d/m/Y', strtotime($p['pay_date']))); ?></td><td><?php echo esc_html($p['note']); ?><?php if ($late) : ?> <small style="color:#8a4b00">(ghi sau khi chốt sổ – tính vào dòng điều chỉnh)</small><?php endif; ?></td><td><?php echo esc_html(self::money($p['amount'])); ?></td></tr>
 <?php endforeach; ?>
 </table></div>
 

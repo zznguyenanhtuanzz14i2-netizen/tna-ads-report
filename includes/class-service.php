@@ -9,13 +9,57 @@ class TNAR_Service {
 
     private static function money($v) { return number_format((float) $v, 0, ',', '.'); }
 
+    /** Người thao tác (ghi vào nhật ký tiền) – trang quản lý đặt khi có phiên đăng nhập */
+    public static $who = '';
+
+    private static function vn_month($mo) { return (int) substr($mo, 5, 2) . '/' . substr($mo, 0, 4); }
+
+    /** Chuẩn hoá tên để so trùng: bỏ dấu, chữ thường, gộp khoảng trắng */
+    public static function name_key($name) {
+        return trim(preg_replace('/\s+/', ' ', strtolower(remove_accents((string) $name))));
+    }
+
+    /**
+     * Ghi nhật ký tiền. $src: manual | sepay | paste | system ; $action: add | edit | delete
+     */
+    public static function log_money($action, $src, $pay, $old_amount, $new_amount, $note = '') {
+        global $wpdb;
+        $c = !empty($pay['client_id']) ? TNAR_DB::client((int) $pay['client_id']) : null;
+        $wpdb->insert(TNAR_DB::t('money_log'), array(
+            'created_at'  => current_time('mysql'),
+            'src'         => in_array($src, array('manual', 'sepay', 'paste', 'system'), true) ? $src : 'manual',
+            'who'         => mb_substr(self::$who !== '' ? self::$who : ($src === 'manual' ? 'không rõ' : 'tự động'), 0, 60),
+            'action'      => $action,
+            'payment_id'  => (int) ($pay['id'] ?? 0),
+            'client_id'   => (int) ($pay['client_id'] ?? 0),
+            'client_name' => $c ? mb_substr($c['name'], 0, 191) : mb_substr((string) ($pay['client_name'] ?? ''), 0, 191),
+            'pay_date'    => !empty($pay['pay_date']) ? $pay['pay_date'] : null,
+            'old_amount'  => $old_amount === null ? null : (int) $old_amount,
+            'new_amount'  => $new_amount === null ? null : (int) $new_amount,
+            'note'        => mb_substr((string) $note, 0, 255),
+        ));
+    }
+
+    /** Cảnh báo khi khoản tiền rơi vào tháng đã chốt của khách */
+    private static function closed_note($client_id, $date) {
+        $mo = substr((string) $date, 0, 7);
+        $last = TNAR_DB::last_closed((int) $client_id);
+        if ($last === '' || $mo > $last) return '';
+        return ' LƯU Ý: tháng ' . self::vn_month($mo) . ' của khách đã chốt sổ – khoản này không đổi số đã chốt mà được tính vào dòng "Điều chỉnh tháng ' . self::vn_month($mo) . '" ở tháng chưa chốt kế tiếp.';
+    }
+
     public static function save_client($p) {
         global $wpdb;
         $id = (int) ($p['id'] ?? 0);
         if ($id && !TNAR_DB::client($id)) return array('ok' => false, 'msg' => 'Không tìm thấy khách', 'id' => 0);
-        $sdate = $p['start_date'] ?? '';
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $sdate) || !strtotime($sdate)) {
-            $sdate = preg_match('/^\d{4}-\d{2}$/', $p['start_month'] ?? '') ? $p['start_month'] . '-01' : current_time('Y-m-d');
+        $sdate = trim((string) ($p['start_date'] ?? ''));
+        if ($sdate !== '' && (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $sdate, $dm) || !checkdate((int) $dm[2], (int) $dm[3], (int) $dm[1]))) {
+            return array('ok' => false, 'msg' => 'Ngày bắt đầu tính không hợp lệ (dạng dd/mm/yyyy).', 'id' => $id);
+        }
+        if ($sdate === '') {
+            // Không gửi ngày: theo start_month (nếu có), khách cũ giữ ngày đang dùng (không âm thầm đổi thành hôm nay → sai toàn bộ số dư)
+            $old = $id ? TNAR_DB::client($id) : null;
+            $sdate = preg_match('/^\d{4}-\d{2}$/', (string) ($p['start_month'] ?? '')) ? $p['start_month'] . '-01' : ($old ? TNAR_Calc::start_date($old) : current_time('Y-m-d'));
         }
         $start = substr($sdate, 0, 7);
         $fee_type = (($p['fee_type'] ?? '') === 'fixed') ? 'fixed' : 'percent';
@@ -61,6 +105,7 @@ class TNAR_Service {
         // Mã trùng với khách khác → chiến dịch chứa mã đó sẽ không tự gán được
         foreach (TNAR_DB::clients() as $o) {
             if ((int) $o['id'] === $id) continue;
+            if (self::name_key($o['name']) === self::name_key($data['name'])) $errors[] = 'Đã có khách khác cùng tên "' . $o['name'] . '" (' . TNAR_DB::pay_code($o) . ') – dễ chọn nhầm khi ghi tiền. Nên đổi tên cho dễ phân biệt (VD thêm tỉnh/chi nhánh).';
             $dup = array_intersect($codes, TNAR_DB::parse_codes($o['codes']));
             if ($dup) $errors[] = 'Mã ' . implode(', ', $dup) . ' trùng với khách ' . $o['name'] . ' – chiến dịch chứa mã này sẽ phải gán tay.';
         }
@@ -72,8 +117,11 @@ class TNAR_Service {
     public static function delete_client($id) {
         global $wpdb;
         $id = (int) $id;
+        $c = TNAR_DB::client($id);
+        foreach (TNAR_DB::payments($id, null, null, 100000) as $pay) self::log_money('delete', 'manual', $pay + array('client_name' => $c['name'] ?? ''), (int) $pay['amount'], null, 'Xoá cùng khách' . ($pay['note'] ? ' – ' . $pay['note'] : ''));
         $wpdb->delete(TNAR_DB::t('accounts'), array('client_id' => $id));
         $wpdb->delete(TNAR_DB::t('payments'), array('client_id' => $id));
+        $wpdb->delete(TNAR_DB::t('closings'), array('client_id' => $id));
         // Giao dịch SePay/sao kê đã ghi cho khách này: về "Chờ duyệt" (tiền vẫn đã nhận, có thể ghi cho khách khác)
         $wpdb->query($wpdb->prepare("UPDATE " . TNAR_DB::t('bank_tx') . " SET status = 'pending', client_id = 0, payment_id = 0 WHERE client_id = %d AND status = 'matched'", $id));
         $wpdb->delete(TNAR_DB::t('clients'), array('id' => $id));
@@ -101,32 +149,73 @@ class TNAR_Service {
             : array('ok' => false, 'msg' => 'Gửi email thất bại – kiểm tra cấu hình SMTP và email nhận trong Cài đặt.');
     }
 
-    public static function add_payment($p) {
-        global $wpdb;
+    /** Kiểm tra khoản tiền → [ok, msg, data] */
+    private static function check_payment($p) {
         $cid = (int) ($p['client_id'] ?? 0);
         $amount = TNAR_DB::parse_money($p['amount'] ?? '');
         $today = current_time('Y-m-d');
-        $date = preg_match('/^\d{4}-\d{2}-\d{2}$/', $p['pay_date'] ?? '') ? $p['pay_date'] : $today;
+        $raw = isset($p['pay_date']) ? trim((string) $p['pay_date']) : '';
+        // Ô ngày gửi lên trống/sai → báo lỗi (không âm thầm đổi thành hôm nay – sửa khoản cũ sẽ bị đổi ngày)
+        if ($raw !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $raw)) return array(false, 'Ngày chuyển không hợp lệ (dạng dd/mm/yyyy).', null);
+        if ($raw === '' && array_key_exists('pay_date', $p)) return array(false, 'Chưa nhập ngày chuyển.', null);
+        $date = $raw !== '' ? $raw : $today;
         $c = TNAR_DB::client($cid);
-        if (!$c || $amount === 0) return array('ok' => false, 'msg' => 'Chọn khách và nhập số tiền khác 0');
-        if (!checkdate((int) substr($date, 5, 2), (int) substr($date, 8, 2), (int) substr($date, 0, 4))) return array('ok' => false, 'msg' => 'Ngày chuyển không hợp lệ');
-        if ($date > $today) return array('ok' => false, 'msg' => 'Ngày chuyển (' . date('d/m/Y', strtotime($date)) . ') ở tương lai – chỉ nhập khoản tiền đã nhận (tới hôm nay).');
-        $wpdb->insert(TNAR_DB::t('payments'), array('client_id' => $cid, 'pay_date' => $date, 'amount' => $amount, 'note' => mb_substr(sanitize_text_field($p['note'] ?? ''), 0, 255), 'created_at' => current_time('mysql')));
+        if (!$c || $amount === 0) return array(false, 'Chọn khách và nhập số tiền khác 0', null);
+        if (!checkdate((int) substr($date, 5, 2), (int) substr($date, 8, 2), (int) substr($date, 0, 4))) return array(false, 'Ngày chuyển không hợp lệ', null);
+        if ($date > $today) return array(false, 'Ngày chuyển (' . date('d/m/Y', strtotime($date)) . ') ở tương lai – chỉ nhập khoản tiền đã nhận (tới hôm nay).', null);
+        return array(true, '', array('client' => $c, 'client_id' => $cid, 'pay_date' => $date, 'amount' => $amount, 'note' => mb_substr(sanitize_text_field($p['note'] ?? ''), 0, 255)));
+    }
+
+    /** Thêm khoản tiền. $p['_src'] = manual (mặc định) | sepay | paste – ghi nhật ký */
+    public static function add_payment($p) {
+        global $wpdb;
+        list($ok, $err, $d) = self::check_payment($p);
+        if (!$ok) return array('ok' => false, 'msg' => $err);
+        $c = $d['client'];
+        $wpdb->insert(TNAR_DB::t('payments'), array('client_id' => $d['client_id'], 'pay_date' => $d['pay_date'], 'amount' => $d['amount'], 'note' => $d['note'], 'created_at' => current_time('mysql')));
         $pid = (int) $wpdb->insert_id;
+        self::log_money('add', $p['_src'] ?? 'manual', array('id' => $pid, 'client_id' => $d['client_id'], 'pay_date' => $d['pay_date']), null, $d['amount'], $d['note']);
         // Không reset last_alert: nếu hôm nay đã gửi cảnh báo thì không gửi email thứ 2 trong ngày (mai sẽ xét lại)
-        $msg = sprintf('Đã thêm %s đ cho %s.', self::money($amount), $c['name']);
-        if (substr($date, 0, 7) < $c['start_month']) $msg .= ' LƯU Ý: ngày chuyển trước tháng bắt đầu tính của khách (' . date('d/m/Y', strtotime(TNAR_Calc::start_date($c))) . ') nên chưa được cộng vào số dư. Muốn tính, hãy sửa "Ngày bắt đầu tính" của khách.';
-        return array('ok' => true, 'msg' => $msg, 'client_id' => $cid, 'id' => $pid);
+        $msg = sprintf('Đã thêm %s đ cho %s.', self::money($d['amount']), $c['name']);
+        if (substr($d['pay_date'], 0, 7) < $c['start_month']) $msg .= ' LƯU Ý: ngày chuyển trước tháng bắt đầu tính của khách (' . date('d/m/Y', strtotime(TNAR_Calc::start_date($c))) . ') nên chưa được cộng vào số dư. Muốn tính, hãy sửa "Ngày bắt đầu tính" của khách.';
+        else $msg .= self::closed_note($d['client_id'], $d['pay_date']);
+        return array('ok' => true, 'warn' => strpos($msg, 'LƯU Ý') !== false, 'msg' => $msg, 'client_id' => $d['client_id'], 'id' => $pid);
+    }
+
+    /** Sửa khoản tiền: ngày, số tiền, khách, ghi chú – ghi nhật ký số cũ → số mới */
+    public static function update_payment($p) {
+        global $wpdb;
+        $id = (int) ($p['id'] ?? 0);
+        $old = $id > 0 ? TNAR_DB::payment($id) : null;
+        if (!$old) return array('ok' => false, 'msg' => 'Không tìm thấy khoản tiền.');
+        list($ok, $err, $d) = self::check_payment($p);
+        if (!$ok) return array('ok' => false, 'msg' => $err);
+        $changes = array();
+        if ($old['pay_date'] !== $d['pay_date']) $changes[] = 'ngày ' . date('d/m/Y', strtotime($old['pay_date'])) . ' → ' . date('d/m/Y', strtotime($d['pay_date']));
+        if ((int) $old['client_id'] !== $d['client_id']) { $oc = TNAR_DB::client((int) $old['client_id']); $changes[] = 'khách ' . ($oc ? $oc['name'] : '#' . $old['client_id']) . ' → ' . $d['client']['name']; }
+        if ((string) $old['note'] !== $d['note']) $changes[] = 'ghi chú "' . $old['note'] . '" → "' . $d['note'] . '"';
+        if ((int) $old['amount'] !== $d['amount']) $changes[] = 'số tiền';
+        if (!$changes) return array('ok' => true, 'msg' => 'Không có thay đổi.');
+        $wpdb->update(TNAR_DB::t('payments'), array('client_id' => $d['client_id'], 'pay_date' => $d['pay_date'], 'amount' => $d['amount'], 'note' => $d['note']), array('id' => $id));
+        // Giao dịch SePay/sao kê gắn với khoản này: theo khách mới
+        $wpdb->update(TNAR_DB::t('bank_tx'), array('client_id' => $d['client_id']), array('payment_id' => $id));
+        self::log_money('edit', 'manual', array('id' => $id, 'client_id' => $d['client_id'], 'pay_date' => $d['pay_date']), (int) $old['amount'], $d['amount'], implode('; ', $changes));
+        $msg = 'Đã sửa khoản tiền của ' . $d['client']['name'] . ': ' . implode('; ', $changes) . ((int) $old['amount'] !== $d['amount'] ? ' (' . self::money($old['amount']) . ' → ' . self::money($d['amount']) . ' đ)' : '') . '.';
+        $note = self::closed_note((int) $old['client_id'], $old['pay_date']) ?: self::closed_note($d['client_id'], $d['pay_date']);
+        return array('ok' => true, 'warn' => $note !== '', 'msg' => $msg . $note, 'client_id' => $d['client_id'], 'id' => $id);
     }
 
     public static function delete_payment($id) {
         global $wpdb;
         $id = (int) $id;
-        if ($id <= 0) return array('ok' => false, 'msg' => 'Không tìm thấy khoản tiền.');
+        $old = $id > 0 ? TNAR_DB::payment($id) : null;
+        if (!$old) return array('ok' => false, 'msg' => 'Không tìm thấy khoản tiền.');
         $wpdb->delete(TNAR_DB::t('payments'), array('id' => $id));
+        self::log_money('delete', 'manual', $old, (int) $old['amount'], null, (string) $old['note']);
         // Khoản tạo từ SePay: giao dịch quay về "Chờ duyệt" để ghi lại cho đúng khách
         $n = $wpdb->query($wpdb->prepare("UPDATE " . TNAR_DB::t('bank_tx') . " SET status = 'pending', client_id = 0, payment_id = 0 WHERE payment_id = %d", $id));
-        return array('ok' => true, 'msg' => 'Đã xoá khoản tiền.' . ($n ? ' Giao dịch SePay tương ứng đã về mục "Chờ duyệt".' : ''));
+        $note = self::closed_note((int) $old['client_id'], $old['pay_date']);
+        return array('ok' => true, 'warn' => $note !== '', 'msg' => 'Đã xoá khoản ' . self::money($old['amount']) . ' đ.' . ($n ? ' Giao dịch SePay tương ứng đã về mục "Chờ duyệt".' : '') . $note);
     }
 
     /* ---------- SePay ---------- */
@@ -200,6 +289,7 @@ class TNAR_Service {
             'pay_date'  => $date,
             'amount'    => (string) $tx['amount'],
             'note'      => trim(($tx['src'] === 'paste' ? 'Sao kê: ' : 'SePay ' . $tx['gateway'] . ' ') . ($tx['src'] === 'paste' ? mb_substr((string) $tx['content'], 0, 60) : $tx['reference'])),
+            '_src'      => $tx['src'] === 'paste' ? 'paste' : 'sepay',
         ));
         if (!$r['ok']) { $wpdb->update($t, array('status' => $tx['status']), array('id' => (int) $tx_id)); return $r; }
         $wpdb->update($t, array('status' => 'matched', 'client_id' => (int) $client_id, 'payment_id' => (int) $r['id']), array('id' => (int) $tx_id));
@@ -220,27 +310,118 @@ class TNAR_Service {
 
     /* ---------- Dán sao kê ---------- */
 
-    /** Khoá chống trùng: hash(ngày + số tiền + nội dung chuẩn hoá: chữ hoa, không dấu, chỉ chữ/số) */
+    /** Khoá chống trùng kiểu cũ (≤ 1.4.0): hash(ngày + số tiền + nội dung chuẩn hoá: chữ hoa, không dấu, chỉ chữ/số) */
     public static function paste_key($date, $amount, $content) {
-        return sha1($date . '|' . (int) $amount . '|' . implode(' ', TNAR_DB::tokens($content, false)));
+        return sha1(self::paste_base($date, $amount, $content));
     }
 
-    /** Đọc sao kê → dòng xem trước: date, amount, content, key, client (khớp NAP+mã), suggest, status ('' | matched | pending | ignored = đã có trước đó) */
-    public static function paste_preview($text) {
+    private static function paste_base($date, $amount, $content) {
+        return $date . '|' . (int) $amount . '|' . implode(' ', TNAR_DB::tokens($content, false));
+    }
+
+    /**
+     * Dấu hiệu riêng của 1 giao dịch trên dòng sao kê (1.4.1): mã giao dịch (FT…, cụm chữ+số ≥ 8 ký tự không phải mã khách/NAP),
+     * giờ giao dịch, số dư sau giao dịch (các số tiền khác trên dòng). '' = không có → 2 dòng giống hệt không phân biệt được.
+     */
+    public static function paste_ident($r, $codes = null) {
+        if ($codes === null) $codes = TNAR_DB::pay_codes();
+        $refs = array();
+        foreach (TNAR_DB::tokens($r['content'] ?? '', false) as $t) {
+            if (strlen($t) < 8 || isset($codes[$t]) || (strpos($t, 'NAP') === 0 && isset($codes[substr($t, 3)]))) continue;
+            if (preg_match('/[A-Z]/', $t) && preg_match('/\d/', $t)) $refs[] = $t;
+        }
+        $parts = array();
+        if ($refs) $parts[] = 'ref=' . implode(',', $refs);
+        if (!empty($r['time'])) $parts[] = 't=' . $r['time'];
+        if (!empty($r['others'])) $parts[] = 'b=' . implode(',', array_map('intval', (array) $r['others']));
+        return implode('|', $parts);
+    }
+
+    /**
+     * Khoá chống trùng cho cả lần dán (1.4.1), theo thứ tự dòng:
+     * - Có mã GD hoặc số dư (dấu hiệu mạnh): khoá = hash(ngày|số tiền|nội dung|dấu hiệu). Dòng y hệt (cùng dấu hiệu) trong lần dán = dòng copy lặp → bỏ qua.
+     * - Chỉ có giờ (dấu hiệu yếu – 2 giao dịch thật có thể cùng phút): như trên nhưng dòng y hệt thứ n ≥ 2 dùng hash(...|n) và báo "giống hệt"
+     *   thay vì bỏ qua → không mất tiền thật.
+     * - Không có: lần xuất hiện thứ 1 dùng khoá kiểu cũ (dán lại vẫn nhận ra), lần thứ n ≥ 2 dùng hash(...|n) → không mất tiền thật.
+     * @return array [i => ['key', 'bh' => hash nhóm (ngày|số tiền|nội dung) = khoá kiểu cũ, 'n', 'ident' => bool, 'copy_of' => i|null, 'same' => số dòng giống hệt trong nhóm]]
+     */
+    public static function paste_keys($rows) {
+        $codes = TNAR_DB::pay_codes();
+        $out = array(); $nb = array(); $first = array(); $grp = array(); $nw = array();
+        foreach ($rows as $i => $r) {
+            $base = self::paste_base($r['date'], $r['amount'], $r['content']);
+            $ident = self::paste_ident($r, $codes);
+            $nb[$base] = ($nb[$base] ?? 0) + 1;
+            $n = $nb[$base];
+            if ($ident !== '') {
+                $key = sha1($base . '|id:' . $ident);
+                $weak = strpos($ident, 'ref=') === false && strpos($ident, 'b=') === false;
+                $copy = null;
+                if ($weak) {
+                    $nw[$key] = ($nw[$key] ?? 0) + 1;
+                    if ($nw[$key] > 1) $key = sha1($base . '|id:' . $ident . '|' . $nw[$key]);
+                    $grp['w|' . $base . '|' . $ident][] = $i;
+                } else {
+                    $copy = isset($first[$key]) ? $first[$key] : null;
+                    if ($copy === null) $first[$key] = $i;
+                }
+                $out[$i] = array('key' => $key, 'bh' => sha1($base), 'n' => $n, 'ident' => true, 'copy_of' => $copy, 'same' => 0);
+            } else {
+                $out[$i] = array('key' => $n === 1 ? sha1($base) : sha1($base . '|' . $n), 'bh' => sha1($base), 'n' => $n, 'ident' => false, 'copy_of' => null, 'same' => 0);
+                $grp[$base][] = $i;
+            }
+        }
+        foreach ($grp as $list) if (count($list) > 1) foreach ($list as $i) $out[$i]['same'] = count($list);
+        return $out;
+    }
+
+    /**
+     * Trạng thái đã có trong bank_tx → ['status' => '' | matched | pending | ignored, 'sure' => bool]
+     * 1) đúng khoá: chắc chắn nếu dòng có dấu hiệu (mã GD/giờ/số dư); dòng không dấu hiệu thì chỉ "có thể" (2 giao dịch thật cùng ngày,
+     *    cùng số tiền, cùng nội dung dán ở 2 lần khác nhau có cùng khoá);
+     * 2) dòng có dấu hiệu: dòng thứ n của nhóm (ngày|số tiền|nội dung) "có thể đã ghi" nếu đã có ≥ n giao dịch cùng nhóm được ghi KHÔNG có dấu hiệu
+     *    (bản cũ, hoặc sao kê dạng thiếu giờ/số dư); 3) dòng không dấu hiệu: "có thể đã ghi" nếu đã có ≥ n giao dịch cùng nhóm (bất kể có dấu hiệu hay
+     *    không) → cùng 1 giao dịch dán lại từ định dạng khác (app ↔ Excel) không bị ghi 2 lần.
+     * "Có thể đã ghi" (sure = false): không tick sẵn, không tự ghi; người dùng xác nhận "khoản khác – vẫn ghi" thì ghi được (không mất tiền thật).
+     * Giao dịch dán từ 1.4.1 lưu reference = "b:<hash nhóm>" (không dấu hiệu) hoặc "bi:<hash nhóm>" (có dấu hiệu).
+     */
+    private static function paste_status($k) {
         global $wpdb;
+        $t = TNAR_DB::t('bank_tx');
+        $st = (string) $wpdb->get_var($wpdb->prepare("SELECT status FROM $t WHERE dedupe_key = %s", $k['key']));
+        if ($st !== '') return array('status' => $st, 'sure' => (bool) $k['ident']);
+        $bh = $k['bh'];
+        $sql = $k['ident']
+            ? $wpdb->prepare("SELECT status FROM $t WHERE src = 'paste' AND (dedupe_key = %s OR reference = %s) ORDER BY id", $bh, 'b:' . $bh)
+            : $wpdb->prepare("SELECT status FROM $t WHERE src = 'paste' AND (dedupe_key = %s OR reference IN (%s, %s)) ORDER BY id", $bh, 'b:' . $bh, 'bi:' . $bh);
+        $list = $wpdb->get_col($sql) ?: array();
+        return array('status' => count($list) >= (int) $k['n'] ? (string) $list[(int) $k['n'] - 1] : '', 'sure' => false);
+    }
+
+    /**
+     * Đọc sao kê → dòng xem trước: date, amount, content, key, client (khớp NAP+mã), suggest, status ('' | matched | pending | ignored = đã có trước đó),
+     * copy_of (dòng lặp trong lần dán), same (số dòng giống hệt không có mã GD/giờ/số dư), dup (cảnh báo có thể trùng)
+     */
+    public static function paste_preview($text) {
         $rows = TNAR_Calc::parse_statement($text);
         $codes = TNAR_DB::pay_codes();
+        $keys = self::paste_keys($rows);
         foreach ($rows as $k => $r) {
             $m = TNAR_Calc::match_nap(TNAR_DB::tokens($r['content'], false), $codes);
-            $rows[$k]['key'] = self::paste_key($r['date'], $r['amount'], $r['content']);
+            $rows[$k]['key'] = $keys[$k]['key'];
+            $rows[$k]['copy_of'] = $keys[$k]['copy_of'];
+            $rows[$k]['same'] = $keys[$k]['same'];
+            $rows[$k]['n'] = $keys[$k]['n'];
             $rows[$k]['client'] = $m['client'];
             $rows[$k]['suggest'] = $m['suggest'];
             $rows[$k]['hits'] = count($m['hits']);
-            $rows[$k]['status'] = (string) $wpdb->get_var($wpdb->prepare("SELECT status FROM " . TNAR_DB::t('bank_tx') . " WHERE dedupe_key = %s", $rows[$k]['key']));
+            $ps = self::paste_status($keys[$k]);
+            $rows[$k]['status'] = $ps['status'];
+            $rows[$k]['sure'] = $ps['sure'];
             // Có thể trùng: đã có khoản tiền (SePay / nhập tay / sao kê khác) cùng khách, cùng ngày, cùng số tiền
             // (chưa rõ khách → xét mọi khách), hoặc giao dịch SePay chờ duyệt cùng ngày + số tiền → không tick sẵn
             $rows[$k]['dup'] = '';
-            if ($rows[$k]['status'] === '') {
+            if ($rows[$k]['status'] === '' && $rows[$k]['copy_of'] === null) {
                 $who = $m['client'] ?: $m['suggest'];
                 $sim = TNAR_DB::similar_money($who, $r['date'], $r['amount']);
                 if ($sim['payments']) {
@@ -254,35 +435,112 @@ class TNAR_Service {
         return $rows;
     }
 
+    /** Số dòng giống hệt (không có mã GD/giờ/số dư) chưa ghi trong bảng xem trước */
+    public static function paste_same_count($rows) {
+        $n = 0;
+        foreach ($rows as $r) if (!empty($r['same']) && ($r['status'] ?? '') === '') $n++;
+        return $n;
+    }
+
     /**
-     * Ghi các dòng đã chọn. $rows: dòng xem trước (lấy từ máy chủ, không tin số liệu gửi lên); $pick[i] = client_id
-     * Dòng đã ghi trước đó (trùng khoá) → bỏ qua, không ghi lần 2.
+     * Ghi các dòng đã chọn. $rows: dòng đọc từ sao kê (lấy từ máy chủ, không tin số liệu gửi lên); $pick[i] = client_id
+     * Dòng đã ghi chắc chắn (trùng khoá có mã GD/giờ/số dư) hoặc dòng copy lặp → bỏ qua. Dòng "có thể đã ghi" (sure = false) chỉ ghi khi i nằm trong
+     * $force (người dùng xác nhận là khoản khác) – khi đó dùng khoá mới hash(...|f:j) để không đụng khoá cũ.
      */
-    public static function paste_save($rows, $pick) {
+    public static function paste_save($rows, $pick, $force = array()) {
         global $wpdb;
         $t = TNAR_DB::t('bank_tx');
+        $keys = self::paste_keys($rows);
+        $force = array_flip(array_map('intval', (array) $force));
         $ok = 0; $dup = 0; $err = array();
         foreach ((array) $pick as $i => $cid) {
             $i = (int) $i; $cid = (int) $cid;
             if (!isset($rows[$i])) continue;
             $r = $rows[$i];
             if ($cid <= 0) { $err[] = date('d/m/Y', strtotime($r['date'])) . ' ' . number_format($r['amount'], 0, ',', '.') . ' đ: chưa chọn khách'; continue; }
-            $key = self::paste_key($r['date'], $r['amount'], $r['content']);
-            if ($wpdb->get_var($wpdb->prepare("SELECT id FROM $t WHERE dedupe_key = %s", $key))) { $dup++; continue; }
+            $k = $keys[$i];
+            if ($k['copy_of'] !== null) { $dup++; continue; }
+            $ps = self::paste_status($k);
+            // Đã ghi chắc chắn → bỏ qua. "Có thể đã ghi" → chỉ ghi khi người dùng xác nhận là khoản khác ($force)
+            if ($ps['status'] !== '' && ($ps['sure'] || !isset($force[$i]))) { $dup++; continue; }
+            $key = $k['key'];
+            if ($ps['status'] !== '' && $wpdb->get_var($wpdb->prepare("SELECT id FROM $t WHERE dedupe_key = %s", $key))) {
+                for ($j = 2; $j < 1000; $j++) {
+                    $key = sha1(self::paste_base($r['date'], $r['amount'], $r['content']) . '|f:' . $j);
+                    if (!$wpdb->get_var($wpdb->prepare("SELECT id FROM $t WHERE dedupe_key = %s", $key))) break;
+                }
+            }
             $ins = $wpdb->insert($t, array(
-                'sepay_id' => 'paste-' . substr($key, 0, 40), 'gateway' => 'Sao kê', 'account' => '', 'tx_time' => $r['date'] . ' 00:00:00',
-                'amount' => (int) $r['amount'], 'content' => mb_substr(sanitize_text_field($r['content']), 0, 1000), 'reference' => '',
+                'sepay_id' => 'paste-' . substr($key, 0, 40), 'gateway' => 'Sao kê', 'account' => '', 'tx_time' => $r['date'] . ' ' . (!empty($r['time']) ? $r['time'] : '00:00:00'),
+                'amount' => (int) $r['amount'], 'content' => mb_substr(sanitize_text_field($r['content']), 0, 1000), 'reference' => ($k['ident'] ? 'bi:' : 'b:') . $k['bh'],
                 'status' => 'pending', 'src' => 'paste', 'dedupe_key' => $key, 'created_at' => current_time('mysql'),
             ));
             if (!$ins) { $dup++; continue; }
             $tx_id = (int) $wpdb->insert_id;
-            $p = self::add_payment(array('client_id' => $cid, 'pay_date' => $r['date'], 'amount' => (string) $r['amount'], 'note' => 'Sao kê: ' . mb_substr($r['content'], 0, 60)));
+            $p = self::add_payment(array('client_id' => $cid, 'pay_date' => $r['date'], 'amount' => (string) $r['amount'], 'note' => 'Sao kê: ' . mb_substr($r['content'], 0, 60), '_src' => 'paste'));
             if (!$p['ok']) { $wpdb->delete($t, array('id' => $tx_id)); $err[] = date('d/m/Y', strtotime($r['date'])) . ' ' . number_format($r['amount'], 0, ',', '.') . ' đ: ' . $p['msg']; continue; }
             $wpdb->update($t, array('status' => 'matched', 'client_id' => $cid, 'payment_id' => (int) $p['id']), array('id' => $tx_id));
             $ok++;
         }
-        $msg = "Đã ghi $ok khoản từ sao kê." . ($dup ? " Bỏ qua $dup khoản đã ghi trước đó." : '') . ($err ? "\nChưa ghi:\n" . implode("\n", $err) : '');
+        $msg = "Đã ghi $ok khoản từ sao kê." . ($dup ? " Bỏ qua $dup khoản đã ghi trước đó/dòng lặp." : '') . ($err ? "\nChưa ghi:\n" . implode("\n", $err) : '');
         return array('ok' => $ok > 0 || !$err, 'warn' => (bool) $err || $dup, 'msg' => $ok || $dup || $err ? $msg : 'Chưa chọn dòng nào.', 'saved' => $ok);
+    }
+
+    /* ---------- Chốt sổ tháng (1.4.1) ---------- */
+
+    /**
+     * Chốt sổ tới hết tháng $month cho 1 khách ($client_id > 0) hoặc mọi khách (0). Chốt cả các tháng trước đó chưa chốt
+     * (từ tháng bắt đầu tính) để sổ liền mạch. Chỉ chốt tháng đã kết thúc (trước tháng hiện tại).
+     */
+    public static function close_month($month, $client_id = 0) {
+        global $wpdb;
+        $month = (string) $month;
+        if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $month)) return array('ok' => false, 'msg' => 'Tháng không hợp lệ.');
+        if ($month >= current_time('Y-m')) return array('ok' => false, 'msg' => 'Chỉ chốt được tháng đã kết thúc (trước tháng ' . self::vn_month(current_time('Y-m')) . ').');
+        $s = tnar_settings();
+        $clients = $client_id ? array_filter(array(TNAR_DB::client((int) $client_id))) : TNAR_DB::clients();
+        if (!$clients) return array('ok' => false, 'msg' => 'Không tìm thấy khách.');
+        $done = array(); $skip = 0; $today = current_time('Y-m-d'); $now = current_time('mysql');
+        foreach ($clients as $c) {
+            if ($c['start_month'] > $month) { $skip++; continue; }
+            $closings = TNAR_DB::closings($c['id']);
+            $L = TNAR_Calc::ledger($c, TNAR_DB::spend_by_month($c['id'], TNAR_Calc::start_date($c)), TNAR_DB::paid_by_month($c['id'], $today), $s, $month, $closings);
+            $n = 0;
+            foreach ($L as $mo => $row) {
+                if (isset($closings[$mo])) continue;
+                list($fb, $gg) = TNAR_DB::month_platforms($c, $mo, $row['spend']);
+                $ok = $wpdb->insert(TNAR_DB::t('closings'), array(
+                    'client_id' => (int) $c['id'], 'month' => $mo, 'spend_fb' => $fb, 'spend_gg' => $gg,
+                    'fee' => (int) $row['fee'], 'vat' => (int) $row['vat'], 'adj' => (int) $row['adj'], 'total' => (int) $row['total'],
+                    'paid' => (int) $row['paid'], 'opening' => (int) $row['opening'], 'closing' => (int) $row['closing'],
+                    'fee_rate' => (float) $row['fee_rate'], 'params' => wp_json_encode(TNAR_Calc::closing_snapshot($c, $s, $row['adjust'])),
+                    'closed_at' => $now, 'closed_by' => mb_substr(self::$who !== '' ? self::$who : 'hệ thống', 0, 60),
+                ));
+                if ($ok) $n++;
+            }
+            if ($n) $done[] = $c['name'] . ($n > 1 ? " ($n tháng)" : '');
+        }
+        if (!$done) return array('ok' => true, 'msg' => 'Tháng ' . self::vn_month($month) . ' đã được chốt trước đó' . ($client_id ? '' : ' cho mọi khách') . ' – không có gì thay đổi.' . ($skip ? " ($skip khách bắt đầu sau tháng này.)" : ''));
+        return array('ok' => true, 'msg' => 'Đã chốt sổ tới hết tháng ' . self::vn_month($month) . ': ' . implode(', ', $done) . '. Số liệu các tháng này giữ nguyên; nếu sau này chi phí/tiền chuyển của tháng đã chốt thay đổi, phần chênh lệch sẽ vào dòng "Điều chỉnh" ở tháng chưa chốt kế tiếp.');
+    }
+
+    /** Mở chốt tháng $month (và mọi tháng sau đó đã chốt) cho 1 khách hoặc mọi khách → các tháng này tính lại theo số hiện tại */
+    public static function reopen_month($month, $client_id = 0) {
+        global $wpdb;
+        if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', (string) $month)) return array('ok' => false, 'msg' => 'Tháng không hợp lệ.');
+        $t = TNAR_DB::t('closings');
+        $n = $client_id
+            ? $wpdb->query($wpdb->prepare("DELETE FROM $t WHERE client_id = %d AND month >= %s", (int) $client_id, $month))
+            : $wpdb->query($wpdb->prepare("DELETE FROM $t WHERE month >= %s", $month));
+        if (!$n) return array('ok' => true, 'msg' => 'Tháng ' . self::vn_month($month) . ' chưa chốt – không có gì thay đổi.');
+        $c = $client_id ? TNAR_DB::client((int) $client_id) : null;
+        return array('ok' => true, 'warn' => true, 'msg' => 'Đã mở chốt từ tháng ' . self::vn_month($month) . ($c ? ' của ' . $c['name'] : ' cho mọi khách') . " ($n tháng-khách). Các tháng này được tính lại theo chi phí, phí, VAT hiện tại – nhớ chốt lại khi đã kiểm tra xong.");
+    }
+
+    /** Kiểm tra token Facebook (Cài đặt) */
+    public static function check_token() {
+        $r = TNAR_Meta::check_token();
+        return array('ok' => $r['ok'], 'warn' => !empty($r['warn']), 'msg' => $r['msg']);
     }
 
     public static function new_sepay_key() {

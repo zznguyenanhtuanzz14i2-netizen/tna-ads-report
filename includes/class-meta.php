@@ -147,6 +147,65 @@ class TNAR_Meta {
         );
     }
 
+    /**
+     * Kiểm tra token (1.4.1): /debug_token (hạn, quyền) + /me (tên) + /me/adaccounts (số TK thấy được).
+     * @return array ['ok' => bool, 'warn' => bool, 'msg' => string, 'info' => [...]]
+     */
+    public static function check_token($s = null) {
+        if (!$s) $s = tnar_settings();
+        $tok = (string) $s['meta_token'];
+        if ($tok === '') return array('ok' => false, 'msg' => 'Chưa nhập token Facebook.', 'info' => array());
+        $v = 'https://graph.facebook.com/' . rawurlencode($s['meta_version']);
+        $me = self::get($v . '/me', array('fields' => 'id,name', 'access_token' => $tok));
+        if (is_wp_error($me)) {
+            $code = self::err_code($me);
+            return array('ok' => false, 'msg' => 'Token KHÔNG dùng được: ' . $me->get_error_message() . ($code === 190 ? "\nToken hết hạn hoặc bị thu hồi – tạo token mới (Business Settings → Người dùng hệ thống → Tạo mã, quyền ads_read, Không bao giờ hết hạn)." : ''), 'info' => array('code' => $code));
+        }
+        $info = array('id' => (string) ($me['id'] ?? ''), 'name' => (string) ($me['name'] ?? ''), 'expires' => null, 'scopes' => null, 'accounts' => null);
+        $lines = array('Token hợp lệ: ' . ($info['name'] !== '' ? $info['name'] . ' ' : '') . '(ID ' . $info['id'] . ').');
+        $warn = false;
+        $dbg = self::get($v . '/debug_token', array('input_token' => $tok, 'access_token' => $tok));
+        if (!is_wp_error($dbg) && isset($dbg['data'])) {
+            $d = $dbg['data'];
+            $exp = (int) ($d['expires_at'] ?? 0);
+            $info['expires'] = $exp;
+            $info['scopes'] = isset($d['scopes']) ? (array) $d['scopes'] : null;
+            if (isset($d['is_valid']) && !$d['is_valid']) { $warn = true; $lines[] = 'Facebook báo token không còn hiệu lực.'; }
+            $lines[] = 'Hạn dùng: ' . ($exp === 0 ? 'không hết hạn' : 'hết hạn lúc ' . get_date_from_gmt(gmdate('Y-m-d H:i:s', $exp), 'H:i d/m/Y') . ($exp - time() < 7 * DAY_IN_SECONDS ? ' – SẮP HẾT HẠN, nên tạo token "Không bao giờ hết hạn"' : ''));
+            if ($exp !== 0 && $exp - time() < 7 * DAY_IN_SECONDS) $warn = true;
+        } else {
+            $lines[] = 'Hạn dùng: không đọc được (debug_token)' . (is_wp_error($dbg) ? ' – ' . $dbg->get_error_message() : '') . '.';
+        }
+        if ($info['scopes'] === null) {
+            $perm = self::get($v . '/me/permissions', array('access_token' => $tok));
+            if (!is_wp_error($perm) && isset($perm['data'])) {
+                $info['scopes'] = array();
+                foreach ($perm['data'] as $p) if (($p['status'] ?? '') === 'granted') $info['scopes'][] = $p['permission'];
+            }
+        }
+        if ($info['scopes'] !== null) {
+            $has = in_array('ads_read', $info['scopes'], true) || in_array('ads_management', $info['scopes'], true);
+            if (!$has) $warn = true;
+            $lines[] = 'Quyền ads_read: ' . ($has ? 'có' : 'KHÔNG CÓ – tạo lại token và tick ads_read');
+        } else {
+            $lines[] = 'Quyền ads_read: không đọc được.';
+        }
+        $n = 0; $guard = 0;
+        $next = add_query_arg(array_map('rawurlencode', array('fields' => 'account_id', 'limit' => 200, 'access_token' => $tok)), $v . '/me/adaccounts');
+        while ($next && $guard++ < 20) {
+            $res = self::get($next);
+            if (is_wp_error($res)) { $warn = true; $lines[] = 'Không đọc được danh sách TK quảng cáo: ' . $res->get_error_message(); $n = null; break; }
+            $n += count($res['data'] ?? array());
+            $next = $res['paging']['next'] ?? null;
+        }
+        if ($n !== null) {
+            $info['accounts'] = $n;
+            $lines[] = 'Số tài khoản quảng cáo thấy được: ' . $n . ($n === 0 ? ' – chưa chỉ định TK quảng cáo cho người dùng hệ thống (Business Settings → Người dùng hệ thống → Chỉ định tài sản)' : '');
+            if ($n === 0) $warn = true;
+        }
+        return array('ok' => true, 'warn' => $warn, 'msg' => implode("\n", $lines), 'info' => $info);
+    }
+
     /** Mã lỗi Facebook từ WP_Error (VD 190 = token hết hạn/bị thu hồi), 0 nếu không rõ */
     public static function err_code($e) {
         if (!is_wp_error($e)) return 0;

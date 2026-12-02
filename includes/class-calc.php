@@ -86,23 +86,90 @@ class TNAR_Calc {
      * @param array  $paid_by_month  ['YYYY-MM' => tiền khách chuyển]
      * @param array  $s              cài đặt
      * @param string $upto           tháng cuối cần tính 'YYYY-MM'
-     * @return array ['YYYY-MM' => [spend, fee_rate, fee, vat, total, opening, paid, closing]]
+     * @param array  $closings       (1.4.1) tháng đã chốt ['YYYY-MM' => dòng bảng tnar_closings (params: mảng hoặc JSON)]
+     * @return array ['YYYY-MM' => [spend, fee_rate, fee, vat, charge, adj, adjust, total, opening, paid, closing, closed]]
+     *
+     * Chốt sổ (1.4.1):
+     * - Tháng đã chốt dùng số đã lưu (spend/fee/vat/total/paid/opening/closing); dư đầu tháng sau = dư cuối đã chốt.
+     * - Số tính lại của tháng đã chốt (chi phí mới × tham số phí/VAT lúc chốt) khác số đã lưu → chênh lệch
+     *   (phải thu mới − phải thu chốt − tiền chuyển ghi thêm sau khi chốt − lệch số dư đầu) đưa vào tháng CHƯA chốt kế tiếp
+     *   thành dòng "Điều chỉnh tháng X" (cộng vào phải thu, có thể âm).
+     * - Tháng đã chốt có thể đã "hấp thụ" điều chỉnh của tháng chốt trước nó (params.adj) → chỉ phần còn lại được chuyển tiếp.
+     * - Đổi phí/VAT trong Cài đặt không ảnh hưởng tháng đã chốt (tính lại bằng tham số lưu lúc chốt).
      */
-    public static function ledger($client, $spend_by_month, $paid_by_month, $s, $upto) {
+    public static function ledger($client, $spend_by_month, $paid_by_month, $s, $upto, $closings = array()) {
         $start = $client['start_month'];
         // Nếu có chi tiêu/tiền chuyển trước tháng bắt đầu thì vẫn bắt đầu từ tháng bắt đầu (bỏ qua dữ liệu cũ hơn)
         $rows = array();
         $balance = (int) round((float) ($client['opening_balance'] ?? 0));
+        $pending = array(); // [tháng gốc => số tiền cộng vào phải thu]
         foreach (self::months_between($start, $upto) as $mo) {
-            $c = self::month_charge($spend_by_month[$mo] ?? 0, $client, $s, $mo);
             $paid = (int) round((float) ($paid_by_month[$mo] ?? 0));
+            if (isset($closings[$mo])) {
+                $k = $closings[$mo];
+                list($cl, $ss, $absorbed) = self::closing_params($k, $client, $s);
+                $live = self::month_charge($spend_by_month[$mo] ?? 0, $cl, $ss, $mo);
+                $k_adj = (int) ($k['adj'] ?? 0);
+                $d_charge = $live['total'] - ((int) $k['total'] - $k_adj);
+                $d_paid   = $paid - (int) $k['paid'];
+                $d_open   = $balance - (int) $k['opening'];
+                foreach ($absorbed as $src => $a) $pending[$src] = ($pending[$src] ?? 0) - (int) $a;
+                $drift = $d_charge - $d_paid - $d_open;
+                if ($drift !== 0) $pending[$mo] = ($pending[$mo] ?? 0) + $drift;
+                $items = array();
+                foreach ($absorbed as $src => $a) if ((int) $a !== 0) $items[] = array('month' => (string) $src, 'amount' => (int) $a);
+                $rows[$mo] = array(
+                    'spend' => (int) $k['spend_fb'] + (int) $k['spend_gg'], 'fb' => (int) $k['spend_fb'], 'gg' => (int) $k['spend_gg'],
+                    'fee_rate' => (float) ($k['fee_rate'] ?? 0), 'fee' => (int) $k['fee'], 'vat' => (int) $k['vat'],
+                    'charge' => (int) $k['total'] - $k_adj, 'adj' => $k_adj, 'adjust' => $items, 'total' => (int) $k['total'],
+                    'opening' => (int) $k['opening'], 'paid' => (int) $k['paid'], 'closing' => (int) $k['closing'],
+                    'closed' => (string) ($k['closed_at'] ?? '1'),
+                    'drift' => array('charge' => $d_charge, 'paid' => $d_paid, 'open' => $d_open, 'live_total' => $live['total']),
+                );
+                $balance = (int) $k['closing'];
+                continue;
+            }
+            $c = self::month_charge($spend_by_month[$mo] ?? 0, $client, $s, $mo);
+            $items = array(); $adj = 0;
+            foreach ($pending as $src => $a) if ((int) $a !== 0) { $items[] = array('month' => (string) $src, 'amount' => (int) $a); $adj += (int) $a; }
+            $pending = array();
+            $c['charge']  = $c['total'];
+            $c['adj']     = $adj;
+            $c['adjust']  = $items;
+            $c['total']   = $c['charge'] + $adj;
             $c['opening'] = $balance;
             $c['paid']    = $paid;
             $c['closing'] = $balance + $paid - $c['total'];
+            $c['closed']  = '';
             $balance = $c['closing'];
             $rows[$mo] = $c;
         }
         return $rows;
+    }
+
+    /**
+     * Tham số tính tiền lưu lúc chốt → [client', settings', điều chỉnh đã hấp thụ ['YYYY-MM' => số tiền]]
+     * params = {"s":{vat_rate,tier_threshold,fee_low,fee_high},"c":{fee_type,fee_percent,fee_fixed,start_date,start_month},"adj":{...}}
+     */
+    public static function closing_params($k, $client, $s) {
+        $p = $k['params'] ?? array();
+        if (is_string($p)) $p = json_decode($p, true);
+        if (!is_array($p)) $p = array();
+        $cl = array_merge($client, is_array($p['c'] ?? null) ? $p['c'] : array());
+        $ss = array_merge($s, is_array($p['s'] ?? null) ? $p['s'] : array());
+        $adj = is_array($p['adj'] ?? null) ? $p['adj'] : array();
+        return array($cl, $ss, $adj);
+    }
+
+    /** Tham số cần lưu khi chốt (để tính lại tháng đã chốt không phụ thuộc Cài đặt/phí khách sau này) */
+    public static function closing_snapshot($client, $s, $adjust_items) {
+        $adj = array();
+        foreach ((array) $adjust_items as $it) $adj[$it['month']] = ($adj[$it['month']] ?? 0) + (int) $it['amount'];
+        return array(
+            's'   => array('vat_rate' => (float) $s['vat_rate'], 'tier_threshold' => (float) $s['tier_threshold'], 'fee_low' => (float) $s['fee_low'], 'fee_high' => (float) $s['fee_high']),
+            'c'   => array('fee_type' => $client['fee_type'] ?? 'percent', 'fee_percent' => $client['fee_percent'] ?? null, 'fee_fixed' => (int) ($client['fee_fixed'] ?? 0), 'start_date' => self::start_date($client), 'start_month' => $client['start_month']),
+            'adj' => $adj,
+        );
     }
 
     /**
@@ -248,7 +315,7 @@ class TNAR_Calc {
                 continue;
             }
             // Cột theo tiêu đề (đếm trên dòng gốc, ô trống ở giữa bị gộp nên chỉ dùng khi số ô khớp tiêu đề hoặc ô đó là tiền)
-            $amount = null; $amount_cell = null; $skip = false;
+            $amount = null; $amount_cell = null; $skip = false; $others = array();
             $rest_cells = array();
             foreach ($cells as $i => $c) {
                 $c2 = trim(str_replace($dt[1], ' ', $c));
@@ -271,7 +338,7 @@ class TNAR_Calc {
                     if ($keep || count($cells) === $head_n) {
                         // Có cột "Ghi có" (theo tiêu đề): ô đó trống/0/thiếu = tiền ra → bỏ qua
                         $mt = isset($cells[$credit_col]) ? self::money_token(str_replace($dt[1], '', $cells[$credit_col])) : null;
-                        if ($mt && $mt['value'] > 0 && $mt['sign'] !== '-') $pick = $mt; else $skip = true;
+                        if ($mt && $mt['value'] > 0 && $mt['sign'] !== '-') { $pick = $mt; $pick['i'] = $credit_col; } else $skip = true;
                     } else {
                         // Ô trống bị gộp → không biết số nào là Ghi có / Ghi nợ / Số dư → bỏ qua (an toàn hơn ghi nhầm tiền ra/số dư)
                         $skip = true; $ambiguous++;
@@ -282,6 +349,7 @@ class TNAR_Calc {
                     $amount = $pick['value'];
                     // ô tiền khác (số dư, ô 0) không đưa vào nội dung
                     $content = implode(' ', $text_cells);
+                    foreach ($money as $mt) if ($mt['i'] !== $pick['i'] && $mt['value'] > 0) $others[] = $mt['value'];
                 }
             } else {
                 // Dạng 1 khoảng trắng: tìm số trong phần còn lại
@@ -297,6 +365,7 @@ class TNAR_Calc {
                 if (!$pick && !$skip && $cand) $pick = $cand[0];
                 if ($pick) {
                     $amount = $pick['value'];
+                    foreach ($cand as $c) if ($c['pos'] !== $pick['pos'] && $c['sep'] && $c['value'] > 0) $others[] = $c['value'];
                     $content = substr($rest, 0, $pick['pos']) . ' ' . substr($rest, $pick['pos'] + strlen($pick['full']));
                     // số dư (có dấu phân cách) ở cuối dòng không phải nội dung
                     $content = preg_replace('/(\s+[+-]?\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?(\s*(VND|VNĐ|đ))?)+\s*$/iu', '', $content);
@@ -304,7 +373,9 @@ class TNAR_Calc {
             }
             if ($skip || !$amount || $amount <= 0) continue;
             $content = trim(preg_replace('/\s+/u', ' ', $content));
-            $out[] = array('date' => $dt[0], 'amount' => $amount, 'content' => $content, 'line' => $raw);
+            // 1.4.1: giờ giao dịch + số khác trên dòng (số dư sau GD) → phân biệt 2 giao dịch giống hệt khi chống trùng
+            $time = preg_match('/(?<![\d:])(\d{1,2}):(\d{2})(?::(\d{2}))?(?![\d:])/', $raw, $tm) ? sprintf('%02d:%02d:%02d', $tm[1], $tm[2], $tm[3] ?? 0) : '';
+            $out[] = array('date' => $dt[0], 'amount' => $amount, 'content' => $content, 'line' => $raw, 'time' => $time, 'others' => $others);
         }
         return $out;
     }

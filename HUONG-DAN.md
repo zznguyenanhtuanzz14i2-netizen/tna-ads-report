@@ -1,4 +1,4 @@
-# Hướng dẫn cài đặt TNA Ads Report (bản 1.4)
+# Hướng dẫn cài đặt TNA Ads Report (bản 1.4.1)
 
 ## 1. Cài / cập nhật plugin
 - Lần đầu: WordPress → Plugin → Cài mới → Tải plugin lên → chọn `tna-ads-report.zip` → Kích hoạt.
@@ -59,29 +59,44 @@ Chiến dịch chưa gán vẫn tốn tiền nhưng chưa tính cho ai → Tổn
 - Tab **Tiền khách chuyển** → **Dán sao kê**: copy các dòng lịch sử giao dịch từ app/web ngân hàng hoặc file Excel (mỗi giao dịch 1 dòng, có ngày + số tiền) → **Đọc sao kê**.
 - Bảng xem trước: dòng có `NAP MÃ` đúng 1 khách được tick sẵn; thiếu NAP thì có gợi ý, chọn tay. Dòng tiêu đề, dòng tiền ra (số âm/"-", cột Ghi có trống) tự bỏ qua. Số tiền: ưu tiên số có dấu `+` hoặc cột "Ghi có", không thì số đầu tiên sau ngày (số dư không bị lấy nhầm).
 - **Ghi các dòng đã chọn** → thêm vào tiền khách chuyển, ghi chú `Sao kê: …`. Dán lại cùng dòng sẽ hiện "Đã ghi trước đó", không ghi lần 2.
+- **Chống trùng (1.4.1):** dòng có mã giao dịch (`FT…`), giờ, hoặc số dư sau GD thì plugin dùng các thông tin này để phân biệt → 2 lần chuyển cùng ngày, cùng số tiền, cùng nội dung vẫn được ghi đủ; dòng copy lặp y hệt (cùng mã/giờ/số dư) tự bỏ qua. Sao kê không có mã/giờ/số dư mà có nhiều dòng giống hệt → bảng xem trước báo **"Có N dòng giống hệt – kiểm tra trước khi ghi"**: đúng là khách chuyển nhiều lần thì giữ tick, dán lặp thì bỏ tick bớt. Cùng 1 giao dịch dán lại từ định dạng khác (app ↔ Excel) vẫn nhận ra "Đã ghi trước đó". Dữ liệu đã ghi bằng bản cũ vẫn được nhận ra.
 
 ## 10. Kết quả quảng cáo
 - Trang khách có khối **Kết quả** theo khoảng ngày: Tin nhắn, Lead form (Facebook), Cuộc gọi, Chuyển đổi Google, Tổng kết quả, **Giá mỗi kết quả** = chi phí quảng cáo ÷ tổng kết quả. Bảng chiến dịch và Tổng quan có cột Kết quả + Giá/KQ.
+- Chuyển đổi Google có thể lẻ (VD 2,33 – Google chia chuyển đổi theo mô hình phân bổ): hiện tối đa 2 chữ số thập phân, Giá/KQ = chi phí ÷ đúng số đang hiện nên khách tự chia vẫn khớp.
 - Số do Facebook/Google báo, có thể cập nhật trễ. Facebook: tin nhắn = "Bắt đầu cuộc trò chuyện", lead = lead form, cuộc gọi = "Gọi điện". Google: Chuyển đổi + Cuộc gọi (cần script mới, xem mục 4).
 - Số cũ trước bản 1.4: kết quả = 0 cho tới khi đồng bộ lại (Facebook: *Đồng bộ Facebook ngay* chọn ngày bắt đầu; Google: `BACKFILL_FROM`).
 
 ## 11. Cảnh báo dữ liệu ngừng cập nhật
 - Facebook không đồng bộ được > 3 giờ (hoặc token hết hạn – lỗi 190), hoặc Google Script không gửi số > 3 giờ → **băng đỏ** đầu mọi tab của trang quản lý (nêu nguồn, từ lúc nào, cách sửa) + **email** cho "Email của mình" (tối đa 1 email/6 giờ).
-- Trang khách hiện "Số liệu cập nhật lúc HH:MM dd/mm" = lần đồng bộ thật gần nhất (nhiều nền tảng thì lấy mốc cũ hơn).
+- Trang khách hiện "Số liệu cập nhật lúc HH:MM dd/mm" = lần đồng bộ thật gần nhất (nhiều nền tảng thì lấy mốc cũ hơn). Số liệu của khách cũ hơn 3 giờ → trang khách có **băng vàng** "Số liệu đang được cập nhật, có thể chậm…".
+- Tab **Cài đặt** → **Kiểm tra token Facebook**: báo token còn hạn/không hết hạn, có quyền `ads_read` không, thấy bao nhiêu tài khoản quảng cáo (kiểm tra token đã lưu – dán token mới thì Lưu trước).
 
-## 12. Hằng ngày
+## 12. Chốt sổ tháng (1.4.1)
+- Đầu mỗi tháng: trang quản lý → tab **Chốt sổ** → chọn tháng (mặc định tháng trước), chọn *Tất cả khách* hoặc 1 khách → **Chốt tháng X**. Chốt tháng X chốt luôn các tháng trước đó chưa chốt.
+- Tháng đã chốt giữ nguyên số: chi phí FB/Google, phí DV, VAT, phải thu, tiền chuyển, dư đầu/cuối. Đổi % phí, VAT, ngưỡng bậc ở Cài đặt hay phí của khách **chỉ áp dụng cho tháng chưa chốt**.
+- Sau khi chốt mà Facebook/Google cập nhật lại chi phí tháng đó, hoặc có khoản tiền ghi thêm/sửa/xoá vào tháng đó → phần chênh lệch hiện thành dòng **"Điều chỉnh tháng X"** ở tháng chưa chốt kế tiếp (cộng vào phải thu, có thể âm), trên bảng tính, Tổng quan và báo cáo khách. Số dư hiện tại, tin nhắc, email, QR luôn khớp.
+- Tab Chốt sổ hiện từng khách: đã chốt tới tháng nào, số đã chốt, **lệch so với số chốt** (chi phí/tiền ghi thêm). **Mở chốt** = xoá số đã chốt của tháng đó và các tháng sau → tính lại theo số hiện tại (rồi chốt lại).
+- Xem khoảng ngày: tháng đã chốt nằm trọn trong khoảng dùng số đã chốt; chỉ một phần tháng thì tính lại bằng phí/VAT lúc chốt.
+
+## 13. Hằng ngày
 - **Tiền khách chuyển** → chọn khách, ngày, số tiền (gõ `5000000` tự thành `5.000.000`) → Thêm. Nhập số âm nếu hoàn/điều chỉnh.
+- Danh sách khoản tiền lọc theo **khách + tháng** (mặc định tháng này, có *Tất cả các tháng* – 100 khoản/trang), dòng tổng của tháng. Mỗi khoản có nút **Sửa** (ngày, số tiền, khách, ghi chú) và **Xoá** (hỏi xác nhận). Khoản thuộc tháng đã chốt có nhãn *đã chốt*.
+- **Nhật ký thao tác tiền** (cuối tab, 50 dòng gần nhất): thời điểm, nguồn (Tay / SePay / Sao kê) + người làm, Thêm/Sửa/Xoá, khách, số cũ → số mới, ghi chú.
+- Mọi ô chọn khách hiện **Tên (MÃ)**; tạo/sửa khách trùng tên với khách khác sẽ có cảnh báo.
+- Ô ngày/tháng hiện kiểu Việt `dd/mm/yyyy`, `mm/yyyy`: gõ tay hoặc bấm để mở lịch.
 - **Tổng quan** → **Copy link** báo cáo gửi khách qua Zalo.
+- Khách số dư âm: trang khách, Tổng quan, tin nhắc, email hiện **"Đang nợ X đ"** (thay cho "Còn chạy 0 ngày"); bảng tính tháng ghi "nợ chuyển từ tháng trước" (có link xem tháng trước).
 - Khách số dư âm hoặc sắp hết: **Tổng quan** → nút **Copy tin nhắc** → dán vào Zalo. Tin có số dư, số ngày còn chạy, số tiền gợi ý (15 ngày), nội dung `NAP MÃ` và link báo cáo kèm mã QR.
 
-## 13. Cron thật trên hosting (nên làm)
+## 14. Cron thật trên hosting (nên làm)
 cPanel → **Cron Jobs** → mỗi 15 phút:
 ```
 wget -q -O - https://dichvuquangcaooto.online/wp-cron.php?doing_wp_cron >/dev/null 2>&1
 ```
 
 ## Công thức
-- Phí % = chi phí tháng × (15% nếu < 10tr, 10% nếu ≥ 10tr; hoặc % riêng của khách, nhập 0 = miễn phí DV, để trống = theo bậc) – tạm tính, chốt cuối tháng. Hoặc phí cố định/tháng (chỉ tháng có chi tiêu).
+- Phí % = chi phí tháng × (15% nếu < 10tr, 10% nếu ≥ 10tr; hoặc % riêng của khách, nhập 0 = miễn phí DV, để trống = theo bậc) – tạm tính, cố định khi chốt sổ tháng (mục 12). Hoặc phí cố định/tháng (chỉ tháng có chi tiêu).
 - VAT = 10% × chi phí quảng cáo (FB + Google), **không** tính trên phí dịch vụ. Phải thu = chi phí + phí + VAT. VD 8tr, phí 15%: phí 1.200.000, VAT 800.000, phải thu 10.000.000.
 - Số dư cuối tháng = dư đầu tháng + tiền khách chuyển − phải thu (chuyển sang tháng sau).
 - Còn chạy được = số dư ÷ (chi phí TB 7 ngày × (1 + % phí + 10% VAT); phí cố định: × 1,1). Cảnh báo email khi dưới 3 ngày (đổi theo khách), tối đa 1 email/khách/ngày, 8h–20h.

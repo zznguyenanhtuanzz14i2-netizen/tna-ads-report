@@ -127,6 +127,46 @@ class TNAR_DB {
             KEY payment_id (payment_id)
         ) $cs;");
 
+        // 1.4.1: chốt sổ tháng – số liệu đã chốt của từng khách/tháng (params = tham số phí/VAT lúc chốt + điều chỉnh đã hấp thụ, JSON)
+        dbDelta("CREATE TABLE " . self::t('closings') . " (
+            id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+            client_id bigint(20) unsigned NOT NULL,
+            month char(7) NOT NULL,
+            spend_fb bigint(20) NOT NULL DEFAULT 0,
+            spend_gg bigint(20) NOT NULL DEFAULT 0,
+            fee bigint(20) NOT NULL DEFAULT 0,
+            vat bigint(20) NOT NULL DEFAULT 0,
+            adj bigint(20) NOT NULL DEFAULT 0,
+            total bigint(20) NOT NULL DEFAULT 0,
+            paid bigint(20) NOT NULL DEFAULT 0,
+            opening bigint(20) NOT NULL DEFAULT 0,
+            closing bigint(20) NOT NULL DEFAULT 0,
+            fee_rate decimal(5,2) NOT NULL DEFAULT 0,
+            params text NULL,
+            closed_at datetime NOT NULL,
+            closed_by varchar(60) NULL,
+            PRIMARY KEY  (id),
+            UNIQUE KEY client_month (client_id,month)
+        ) $cs;");
+
+        // 1.4.1: nhật ký mọi thao tác tiền (thêm/sửa/xoá; nguồn: tay/SePay/sao kê)
+        dbDelta("CREATE TABLE " . self::t('money_log') . " (
+            id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+            created_at datetime NOT NULL,
+            src varchar(10) NOT NULL DEFAULT 'manual',
+            who varchar(60) NULL,
+            action varchar(10) NOT NULL,
+            payment_id bigint(20) NOT NULL DEFAULT 0,
+            client_id bigint(20) NOT NULL DEFAULT 0,
+            client_name varchar(191) NULL,
+            pay_date date NULL,
+            old_amount bigint(20) NULL,
+            new_amount bigint(20) NULL,
+            note varchar(255) NULL,
+            PRIMARY KEY  (id),
+            KEY created_at (created_at)
+        ) $cs;");
+
         $prev = get_option('tnar_db_version');
         update_option('tnar_db_version', TNAR_VERSION);
 
@@ -467,29 +507,138 @@ class TNAR_DB {
         return (float) $wpdb->get_var($wpdb->prepare("SELECT COALESCE(SUM(amount),0) FROM " . self::t('payments') . " WHERE client_id = %d AND pay_date BETWEEN %s AND %s", $client_id, $from, $to));
     }
 
-    /** Tiền của khách trong khoảng ngày + chi phí từng nền tảng */
-    public static function range_summary($client, $from, $to) {
+    /**
+     * Tiền của khách trong khoảng ngày + chi phí từng nền tảng.
+     * 1.4.1: tháng đã chốt → số đã chốt được chia theo khoảng sao cho Σ các khoảng liền nhau = sổ cái (không cộng điều chỉnh 2 lần):
+     * - Khoảng chứa ngày tính tiền đầu tiên của tháng chốt (ngày 01, hoặc ngày bắt đầu tính nếu là tháng bắt đầu) nhận
+     *   số đã chốt (chi phí FB/Google, phí, VAT, phải thu gồm điều chỉnh đã hấp thụ) TRỪ phần sau khoảng (tính lại bằng tham số lúc chốt).
+     *   Khoảng trọn tháng → đúng số đã chốt.
+     * - Khoảng chỉ gồm phần giữa/cuối tháng chốt → tính lại bằng tham số phí/VAT lúc chốt.
+     * - Tiền chuyển: số hiện tại trong khoảng; phần chênh (số chốt − số hiện tại của cả tháng) ghi vào ngày 01 của tháng chốt.
+     * Điều chỉnh của tháng chưa chốt (dòng "Điều chỉnh tháng X") ghi vào ngày 01 của tháng đó: khoảng chứa ngày 01 thì cộng vào phải thu.
+     * Trả về thêm: adj (tổng điều chỉnh), adjust [[month, amount]], closed [tháng chốt nằm trọn trong khoảng].
+     */
+    public static function range_summary($client, $from, $to, $closings = null) {
+        $s = tnar_settings();
+        if ($closings === null) $closings = self::closings($client['id']);
+        $cid = (int) $client['id'];
         $sd = TNAR_Calc::start_date($client);
         $sf = max($from, $sd);
-        if ($sf > $to) {
-            $c = TNAR_Calc::range_charge($client, array(), array(), tnar_settings());
-        } else {
-            // Chi phí luỹ kế từ đầu tháng của $sf (không trước ngày bắt đầu) tới ngày trước $sf → phí/VAT luỹ kế
-            $before = array();
-            $m0 = max(substr($sf, 0, 7) . '-01', $sd);
-            if ($m0 < $sf) $before[substr($sf, 0, 7)] = self::spend_between($client['id'], $m0, date('Y-m-d', strtotime($sf . ' -1 day')));
-            $c = TNAR_Calc::range_charge($client, self::spend_by_month_between($client['id'], $sf, $to), self::spend_by_month($client['id'], $sd), tnar_settings(), $before);
+        $out = array('spend' => 0, 'fee' => 0, 'vat' => 0, 'total' => 0, 'rates' => array(), 'adj' => 0, 'adjust' => array(), 'closed' => array());
+        $fb = 0; $gg = 0; $live_spend = 0; $live_fb = 0.0; $live_gg = 0.0;
+        $pf = max($from, $client['start_month'] . '-01');
+        $paid = $pf <= $to ? (int) round(self::paid_between($cid, $pf, $to)) : 0;
+        // Tiền chuyển của tháng đã chốt: số chốt thay số hiện tại (khoản ghi thêm sau khi chốt nằm ở dòng điều chỉnh) – ghi vào ngày 01
+        foreach ($closings as $mo => $k) {
+            $m1 = $mo . '-01';
+            if ($mo < $client['start_month'] || $m1 < $from || $m1 > $to) continue;
+            $paid += (int) $k['paid'] - (int) round(self::paid_between($cid, $m1, date('Y-m-t', strtotime($m1))));
         }
-        // tiền nạp: tính từ đầu tháng bắt đầu (nạp cọc trước ngày chạy vẫn được cộng)
-        $c['paid'] = (int) round(self::paid_between($client['id'], max($from, $client['start_month'] . '-01'), $to));
-        $fb = 0; $gg = 0;
-        foreach (($sf > $to ? array() : self::daily($client['id'], $sf, $to)) as $r) { if ($r['platform'] === 'meta') $fb += $r['spend']; else $gg += $r['spend']; }
-        // Làm tròn từng nền tảng, phần lệch làm tròn dồn vào nền tảng lớn hơn để FB + Google = tổng chi phí
+        if ($sf <= $to) {
+            $range = self::spend_by_month_between($cid, $sf, $to);
+            $full  = self::spend_by_month($cid, $sd);
+            $adj_months = array();
+            foreach (TNAR_Calc::months_between(substr($sf, 0, 7), substr($to, 0, 7)) as $mo) {
+                if ($mo < $client['start_month']) continue;
+                $m1 = $mo . '-01'; $mt = date('Y-m-t', strtotime($m1));
+                $mfirst = max($m1, $sd);
+                $seg_from = max($sf, $mfirst); $seg_to = min($to, $mt);
+                if (isset($closings[$mo]) && $seg_from <= $mfirst) {
+                    $k = $closings[$mo];
+                    list($cl, $ss, $absorbed) = TNAR_Calc::closing_params($k, $client, $s);
+                    $kf = (int) $k['spend_fb']; $kg = (int) $k['spend_gg'];
+                    $c = array('spend' => $kf + $kg, 'fee' => (int) $k['fee'], 'vat' => (int) $k['vat'], 'total' => (int) $k['total']);
+                    if ($seg_to < $mt) {
+                        // phần sau khoảng (tính lại bằng tham số lúc chốt) không thuộc khoảng này
+                        $a_from = date('Y-m-d', strtotime($seg_to . ' +1 day'));
+                        $after = TNAR_Calc::range_charge($cl, array($mo => self::spend_between($cid, $a_from, $mt)), $full, $ss, array($mo => self::spend_between($cid, $mfirst, $seg_to)));
+                        if (($cl['fee_type'] ?? 'percent') === 'fixed') {
+                            // phí cố định: tính trọn cho mỗi khoảng có chi tiêu (như tháng chưa chốt)
+                            $after['total'] -= $after['fee']; $after['fee'] = 0;
+                            if ($c['spend'] - $after['spend'] <= 0) { $c['total'] -= $c['fee']; $c['fee'] = 0; }
+                        }
+                        list($af, $ag) = self::platform_split($cid, $a_from, $mt, $after['spend']);
+                        $kf -= $af; $kg -= $ag;
+                        foreach (array('spend', 'fee', 'vat', 'total') as $x) $c[$x] -= $after[$x];
+                    } else {
+                        $out['closed'][] = $mo;
+                    }
+                    foreach (array('spend', 'fee', 'vat', 'total') as $x) $out[$x] += $c[$x];
+                    $fb += $kf; $gg += $kg;
+                    if (($cl['fee_type'] ?? 'percent') !== 'fixed') $out['rates'][] = (float) $k['fee_rate'];
+                    foreach ($absorbed as $src => $a) if ((int) $a) { $out['adj'] += (int) $a; $out['adjust'][] = array('month' => (string) $src, 'amount' => (int) $a); }
+                    continue;
+                }
+                $before = array();
+                if ($mfirst < $seg_from) $before[$mo] = self::spend_between($cid, $mfirst, date('Y-m-d', strtotime($seg_from . ' -1 day')));
+                list($cl, $ss) = isset($closings[$mo]) ? TNAR_Calc::closing_params($closings[$mo], $client, $s) : array($client, $s);
+                $c = TNAR_Calc::range_charge($cl, array($mo => $range[$mo] ?? 0), $full, $ss, $before);
+                $out['spend'] += $c['spend']; $out['fee'] += $c['fee']; $out['vat'] += $c['vat']; $out['total'] += $c['total'];
+                $out['rates'] = array_merge($out['rates'], $c['rates']);
+                $live_spend += $c['spend'];
+                foreach (self::daily($cid, $seg_from, $seg_to) as $r) { if ($r['platform'] === 'meta') $live_fb += $r['spend']; else $live_gg += $r['spend']; }
+                if (!isset($closings[$mo]) && $mo > $client['start_month'] && $m1 >= $sf && $m1 <= $to) $adj_months[] = $mo;
+            }
+            if ($adj_months && $closings) {
+                $L = TNAR_Calc::ledger($client, $full, self::paid_by_month($cid, current_time('Y-m-d')), $s, substr($to, 0, 7), $closings);
+                foreach ($adj_months as $mo) {
+                    if (empty($L[$mo]['adj'])) continue;
+                    $out['adj'] += $L[$mo]['adj']; $out['total'] += $L[$mo]['adj'];
+                    $out['adjust'] = array_merge($out['adjust'], $L[$mo]['adjust']);
+                }
+            }
+        }
+        $out['rates'] = array_values(array_unique($out['rates']));
+        $out['paid'] = $paid;
+        // Làm tròn từng nền tảng, phần lệch làm tròn dồn vào nền tảng lớn hơn để FB + Google = tổng chi phí (chỉ phần tính trực tiếp)
+        $lf = (int) round($live_fb); $lg = (int) round($live_gg);
+        $diff = $live_spend - ($lf + $lg);
+        if ($diff !== 0) { if ($lf >= $lg) $lf += $diff; else $lg += $diff; }
+        $out['fb'] = $fb + $lf; $out['gg'] = $gg + $lg;
+        return $out;
+    }
+
+    /** Chi phí FB/Google trong khoảng ngày, làm tròn sao cho FB + Google = $spend (phần lệch dồn vào nền tảng lớn hơn) */
+    public static function platform_split($client_id, $from, $to, $spend) {
+        $fb = 0.0; $gg = 0.0;
+        if ($from <= $to) foreach (self::daily($client_id, $from, $to) as $r) { if ($r['platform'] === 'meta') $fb += $r['spend']; else $gg += $r['spend']; }
         $fb = (int) round($fb); $gg = (int) round($gg);
-        $diff = $c['spend'] - ($fb + $gg);
+        $diff = (int) $spend - ($fb + $gg);
         if ($diff !== 0) { if ($fb >= $gg) $fb += $diff; else $gg += $diff; }
-        $c['fb'] = $fb; $c['gg'] = $gg;
-        return $c;
+        return array($fb, $gg);
+    }
+
+    /** Chi phí FB/Google của 1 tháng (từ ngày bắt đầu tính), làm tròn sao cho FB + Google = $spend */
+    public static function month_platforms($client, $mo, $spend) {
+        return self::platform_split($client['id'], max($mo . '-01', TNAR_Calc::start_date($client)), date('Y-m-t', strtotime($mo . '-01')), $spend);
+    }
+
+    /* ---------- Chốt sổ (1.4.1) ---------- */
+
+    /** Các tháng đã chốt của khách: ['YYYY-MM' => dòng, params đã giải mã] */
+    public static function closings($client_id) {
+        global $wpdb;
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT * FROM " . self::t('closings') . " WHERE client_id = %d ORDER BY month", $client_id), ARRAY_A) ?: array();
+        $out = array();
+        foreach ($rows as $r) {
+            $p = json_decode((string) $r['params'], true);
+            $r['params'] = is_array($p) ? $p : array();
+            $out[$r['month']] = $r;
+        }
+        return $out;
+    }
+
+    /** Tháng đã chốt gần nhất của khách ('' = chưa chốt) */
+    public static function last_closed($client_id) {
+        global $wpdb;
+        return (string) $wpdb->get_var($wpdb->prepare("SELECT MAX(month) FROM " . self::t('closings') . " WHERE client_id = %d", $client_id));
+    }
+
+    /* ---------- Nhật ký tiền (1.4.1) ---------- */
+
+    public static function money_log($limit = 50) {
+        global $wpdb;
+        return $wpdb->get_results($wpdb->prepare("SELECT * FROM " . self::t('money_log') . " ORDER BY id DESC LIMIT %d", $limit), ARRAY_A) ?: array();
     }
 
     /** Chi tiêu theo ngày + nền tảng trong khoảng ngày */
@@ -508,15 +657,19 @@ class TNAR_DB {
     /** Kết quả quảng cáo (tin nhắn, lead, cuộc gọi, chuyển đổi Google) trong khoảng ngày */
     public static function results($client_id, $from, $to) {
         global $wpdb;
-        $r = $wpdb->get_row($wpdb->prepare("SELECT COALESCE(SUM(msgs),0) AS msgs, COALESCE(SUM(leads),0) AS leads, COALESCE(SUM(calls),0) AS calls, COALESCE(SUM(conv),0) AS conv FROM " . self::t('spend') . " WHERE client_id = %d AND day BETWEEN %s AND %s", $client_id, $from, $to), ARRAY_A) ?: array();
-        $out = array('msgs' => (int) ($r['msgs'] ?? 0), 'leads' => (int) ($r['leads'] ?? 0), 'calls' => (int) ($r['calls'] ?? 0), 'conv' => (float) ($r['conv'] ?? 0));
+        $r = $wpdb->get_row($wpdb->prepare("SELECT COALESCE(SUM(msgs),0) AS msgs, COALESCE(SUM(leads),0) AS leads, COALESCE(SUM(CASE WHEN platform = 'google' THEN 0 ELSE calls END),0) AS calls, COALESCE(SUM(CASE WHEN platform = 'google' THEN calls ELSE 0 END),0) AS gcalls, COALESCE(SUM(conv),0) AS conv FROM " . self::t('spend') . " WHERE client_id = %d AND day BETWEEN %s AND %s", $client_id, $from, $to), ARRAY_A) ?: array();
+        $out = array('msgs' => (int) ($r['msgs'] ?? 0), 'leads' => (int) ($r['leads'] ?? 0), 'calls' => (int) ($r['calls'] ?? 0), 'gcalls' => (int) ($r['gcalls'] ?? 0), 'conv' => (float) ($r['conv'] ?? 0));
         $out['total'] = self::result_total($out);
         return $out;
     }
 
-    /** Tổng kết quả = tin nhắn + lead + cuộc gọi + chuyển đổi Google */
+    /**
+     * Tổng kết quả = tin nhắn + lead + cuộc gọi Facebook + chuyển đổi Google.
+     * Cuộc gọi Google KHÔNG cộng (thường đã nằm trong chuyển đổi) — chỉ hiện riêng để tham khảo.
+     */
     public static function result_total($r) {
-        return (int) ($r['msgs'] ?? 0) + (int) ($r['leads'] ?? 0) + (int) ($r['calls'] ?? 0) + (float) ($r['conv'] ?? 0);
+        $calls = (isset($r['platform']) && $r['platform'] === 'google') ? 0 : (int) ($r['calls'] ?? 0);
+        return (int) ($r['msgs'] ?? 0) + (int) ($r['leads'] ?? 0) + $calls + (float) ($r['conv'] ?? 0);
     }
 
     /**
@@ -600,15 +753,37 @@ class TNAR_DB {
         return $codes ? $codes[0] : 'KH' . (int) $client['id'];
     }
 
-    public static function payments($client_id = null, $from = null, $to = null, $limit = 200) {
+    public static function payments($client_id = null, $from = null, $to = null, $limit = 200, $offset = 0) {
         global $wpdb;
         $t = self::t('payments');
         $c = self::t('clients');
         $where = array('1=1');
         if ($client_id) $where[] = $wpdb->prepare('p.client_id = %d', $client_id);
         if ($from && $to) $where[] = $wpdb->prepare('p.pay_date BETWEEN %s AND %s', $from, $to);
-        $sql = "SELECT p.*, c.name AS client_name FROM $t p LEFT JOIN $c c ON c.id = p.client_id WHERE " . implode(' AND ', $where) . " ORDER BY p.pay_date DESC, p.id DESC LIMIT " . (int) $limit;
+        $sql = "SELECT p.*, c.name AS client_name, c.codes AS client_codes FROM $t p LEFT JOIN $c c ON c.id = p.client_id WHERE " . implode(' AND ', $where) . " ORDER BY p.pay_date DESC, p.id DESC LIMIT " . (int) $limit . " OFFSET " . max(0, (int) $offset);
         return $wpdb->get_results($sql, ARRAY_A) ?: array();
+    }
+
+    /** Số khoản + tổng tiền theo bộ lọc */
+    public static function payments_total($client_id = null, $from = null, $to = null) {
+        global $wpdb;
+        $where = array('1=1');
+        if ($client_id) $where[] = $wpdb->prepare('client_id = %d', $client_id);
+        if ($from && $to) $where[] = $wpdb->prepare('pay_date BETWEEN %s AND %s', $from, $to);
+        $r = $wpdb->get_row("SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS amt FROM " . self::t('payments') . " WHERE " . implode(' AND ', $where), ARRAY_A);
+        return array((int) ($r['n'] ?? 0), (int) ($r['amt'] ?? 0));
+    }
+
+    /** Tháng sớm nhất có khoản tiền ('' nếu chưa có) */
+    public static function first_payment_month() {
+        global $wpdb;
+        $d = (string) $wpdb->get_var("SELECT MIN(pay_date) FROM " . self::t('payments'));
+        return $d ? substr($d, 0, 7) : '';
+    }
+
+    public static function payment($id) {
+        global $wpdb;
+        return $wpdb->get_row($wpdb->prepare("SELECT * FROM " . self::t('payments') . " WHERE id = %d", $id), ARRAY_A);
     }
 
     /* ---------- Tổng hợp cho 1 khách ---------- */
@@ -621,7 +796,7 @@ class TNAR_DB {
         $sd = TNAR_Calc::start_date($client);
         $today = current_time('Y-m-d');
         // Số dư tới hôm nay: không cộng khoản tiền đề ngày tương lai
-        $ledger = TNAR_Calc::ledger($client, self::spend_by_month($client['id'], $sd), self::paid_by_month($client['id'], $today), $s, $upto);
+        $ledger = TNAR_Calc::ledger($client, self::spend_by_month($client['id'], $sd), self::paid_by_month($client['id'], $today), $s, $upto, self::closings($client['id']));
         $cur = $ledger[$now_mo] ?? end($ledger);
 
         // Trung bình chi tiêu 7 ngày gần nhất (không tính hôm nay vì số hôm nay chưa đủ ngày)

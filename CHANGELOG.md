@@ -1,5 +1,13 @@
 # Lịch sử phiên bản
 
+## 1.4.1
+- Chốt sổ tháng: tháng đã chốt giữ nguyên số; chênh lệch phát sinh sau đó thành dòng "Điều chỉnh tháng X" ở tháng sau; có Mở chốt.
+- Tiền khách chuyển: lọc theo khách/tháng, tổng tháng, nút Sửa, hỏi trước khi xoá, nhật ký thao tác tiền.
+- Dán sao kê: không gộp nhầm 2 giao dịch thật giống hệt nhau; nhận ra dòng đã ghi từ bản cũ.
+- Kết quả Google chỉ tính chuyển đổi (cuộc gọi Google hiện riêng, không cộng).
+- Ô chọn ngày kiểu dd/mm/yyyy; "Đang nợ X đ"; ghi chú số dư đầu tháng; băng vàng khi dữ liệu cũ trên trang khách; cảnh báo trùng tên khách; nút Kiểm tra token Facebook; Tổng quan không tràn ngang.
+- Sửa 9 lỗi do bot kiểm tra phát hiện (khoảng ngày cắt ngang tháng đã chốt bị cộng điều chỉnh 2 lần, tiền chuyển đếm 2 lần, ngày trống bị đổi thành hôm nay...).
+
 ## 1.4.0
 - Trang khách: nút Nạp tiền với mã QR VietQR (2 tài khoản nhận, số tiền gợi ý đủ chạy 15 ngày, nội dung "NAP <MÃ>"), nút Zalo/Gọi, thời điểm cập nhật số liệu.
 - Kết quả quảng cáo: tin nhắn, lead, cuộc gọi (Facebook), chuyển đổi, cuộc gọi (Google) và giá mỗi kết quả. Cần dán lại Google Ads Script mới.

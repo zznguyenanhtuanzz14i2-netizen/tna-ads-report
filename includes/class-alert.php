@@ -54,17 +54,19 @@ class TNAR_Alert {
         $link  = TNAR_Report::url($client);
         $need  = TNAR_Calc::topup_amount($sum['balance'], $sum['burn'], 7); // gợi ý nạp đủ chạy 7 ngày (làm tròn lên 100.000, cùng công thức QR)
 
-        $subject = $sum['balance'] <= 0
-            ? sprintf('[Hết ngân sách] Quảng cáo %s đã hết số dư', $client['name'])
-            : sprintf('[Sắp hết ngân sách] Quảng cáo %s còn khoảng %s ngày', $client['name'], number_format($days, 1, ',', '.'));
+        $subject = $sum['balance'] < 0
+            ? sprintf('[Hết ngân sách] Quảng cáo %s đang nợ %s', $client['name'], $money(-$sum['balance']))
+            : ($sum['balance'] == 0 ? sprintf('[Hết ngân sách] Quảng cáo %s đã hết số dư', $client['name'])
+            : sprintf('[Sắp hết ngân sách] Quảng cáo %s còn khoảng %s ngày', $client['name'], number_format($days, 1, ',', '.')));
 
         $body  = '<div style="font-family:Arial,sans-serif;font-size:15px;color:#222;line-height:1.6">';
         $body .= '<p>Chào anh/chị <b>' . esc_html($client['name']) . '</b>,</p>';
-        $body .= '<p>Ngân sách quảng cáo hiện tại sắp hết. Thông tin tạm tính tới hôm nay:</p>';
+        $body .= '<p>' . ($sum['balance'] < 0 ? 'Ngân sách quảng cáo đã hết và đang nợ.' : 'Ngân sách quảng cáo hiện tại sắp hết.') . ' Thông tin tạm tính tới hôm nay:</p>';
         $body .= '<table cellpadding="8" style="border-collapse:collapse;border:1px solid #ddd">';
         $body .= '<tr><td style="border:1px solid #ddd">Số dư hiện tại</td><td style="border:1px solid #ddd"><b style="color:' . ($sum['balance'] < 0 ? '#c00' : '#222') . '">' . $money($sum['balance']) . '</b></td></tr>';
         $body .= '<tr><td style="border:1px solid #ddd">Chi phí trung bình/ngày (đã gồm phí + VAT)</td><td style="border:1px solid #ddd">' . $money($sum['burn']) . '</td></tr>';
-        $body .= '<tr><td style="border:1px solid #ddd">Ước tính còn chạy được</td><td style="border:1px solid #ddd"><b>' . ($days <= 0 ? '0 ngày' : number_format($days, 1, ',', '.') . ' ngày') . '</b></td></tr>';
+        if ($sum['balance'] < 0) $body .= '<tr><td style="border:1px solid #ddd">Tình trạng</td><td style="border:1px solid #ddd"><b style="color:#c00">Đang nợ ' . $money(-$sum['balance']) . '</b></td></tr>';
+        else $body .= '<tr><td style="border:1px solid #ddd">Ước tính còn chạy được</td><td style="border:1px solid #ddd"><b>' . ($days <= 0 ? '0 ngày' : number_format($days, 1, ',', '.') . ' ngày') . '</b></td></tr>';
         if ($need > 0) {
             $body .= '<tr><td style="border:1px solid #ddd">Gợi ý nạp thêm (đủ chạy 7 ngày)</td><td style="border:1px solid #ddd"><b>' . $money($need) . '</b></td></tr>';
         }
