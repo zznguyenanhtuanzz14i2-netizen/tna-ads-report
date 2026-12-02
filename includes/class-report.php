@@ -140,6 +140,8 @@ class TNAR_Report {
         $stale = $dt && (strtotime(current_time('mysql')) - strtotime($dt)) > TNAR_Alert::STALE_HOURS * 3600;
         $kq_total = self::kq_num($res['total']);
         $zalo  = (string) ($s['zalo_phone'] ?? ''); $call = (string) ($s['call_phone'] ?? '');
+        // 1.5.0: đăng ký nhận thông báo qua Zalo Bot (không bao giờ in token – chỉ tên/link bot + tin DK)
+        $zb = TNAR_Zalo::connected($s) ? array('dk' => TNAR_Zalo::dk_text($client, $s), 'link' => TNAR_Zalo::bot_link($s), 'name' => TNAR_Zalo::bot_name(), 'n' => TNAR_Zalo::count_client($client['id'])) : null;
 
         // Dữ liệu biểu đồ: theo ngày nếu ≤ 92 ngày, theo tháng nếu dài hơn
         $last = min($to, $today);
@@ -220,6 +222,10 @@ td{white-space:nowrap}td:nth-child(2){white-space:normal}
 .cp{border:1px solid var(--accent);background:#fff;color:var(--accent);border-radius:8px;padding:3px 10px;font:inherit;font-size:12px;font-weight:700;cursor:pointer;margin-left:6px;vertical-align:middle}
 .tip{color:var(--muted);font-size:13px;margin:12px 0}
 .stale{background:#fff4c2;border:1px solid #f0d36b;color:#5c4700;border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:14px}
+.zbar{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;margin:-4px 0 14px}.zbtn{background:#fff;color:#0068ff;border:1.5px solid #0068ff;border-radius:10px;padding:8px 16px;font:inherit;font-size:14px;font-weight:700;cursor:pointer}.zbtn:hover{background:#eef4ff}
+.zcount{color:var(--muted);font-size:13px}.zcount b{color:#188038}
+.zalo{border:2px solid #0068ff}.zalo[hidden]{display:none}.zsteps{margin:0;padding-left:20px}.zsteps li{margin:0 0 12px}.zdk{display:inline-block;font-size:20px;font-weight:800;color:#0068ff;letter-spacing:.5px;background:#eef4ff;border-radius:8px;padding:4px 12px;margin-top:4px}
+.zopen{display:inline-block;background:#0068ff;color:#fff!important;border-radius:10px;padding:9px 18px;font-weight:700;text-decoration:none;margin-top:4px}
 .calc .adj td{color:#8a4b00}.calc small{color:var(--muted);font-weight:400}.calc small a{color:var(--accent)}.lock{display:inline-block;font-size:12px;font-weight:600;background:#fff1e0;color:#a35b00;border-radius:20px;padding:1px 9px;margin-left:6px;vertical-align:middle}
 <?php echo TNAR_Range::css(); ?>
 @media(max-width:600px){
@@ -254,6 +260,20 @@ table.camps td:not([colspan]):not(:nth-child(2))::before{display:block;font-size
   <?php endif; ?>
   <?php if ($top) : echo $topbtn(); elseif ($zalo || $call) : ?><div class="contact"><?php if ($zalo) : ?><a class="zl" href="https://zalo.me/<?php echo esc_attr($zalo); ?>" target="_blank" rel="noopener">Nhắn Zalo</a><?php endif; ?><?php if ($call) : ?><a class="cl" href="tel:<?php echo esc_attr($call); ?>">Gọi</a><?php endif; ?></div><?php endif; ?>
 </div>
+
+<?php if ($zb) : ?>
+<div class="zbar"><button type="button" class="zbtn" data-zalo>Nhận thông báo qua Zalo</button><span class="zcount"><?php echo $zb['n'] ? 'Đang nhận thông báo Zalo: <b>' . (int) $zb['n'] . ' người</b>' : 'Chưa có ai nhận thông báo Zalo'; ?></span></div>
+<div class="box zalo" id="zalo" hidden>
+  <div class="top-h"><h2>Nhận thông báo qua Zalo</h2><button type="button" class="x" data-zalo>Đóng</button></div>
+  <p style="margin:0 0 12px">Em sẽ nhắn Zalo cho anh/chị khi ngân sách sắp hết, khi em nhận được tiền nạp<?php echo !empty($s['zalo_t_monthly']) ? ' và tổng kết mỗi tháng' : ''; ?>.</p>
+  <ol class="zsteps">
+    <li><?php if ($zb['link']) : ?>Mở bot trên Zalo:<br><a class="zopen" href="<?php echo esc_url($zb['link']); ?>" target="_blank" rel="noopener">Mở <?php echo esc_html($zb['name'] ?: 'Zalo Bot'); ?></a><?php else : ?>Mở Zalo, gõ tìm <b><?php echo esc_html($zb['name'] ?: 'Bot Tuấn Nguyễn Ads'); ?></b> rồi bấm vào bot để nhắn tin.<?php endif; ?></li>
+    <li>Gửi cho bot đúng tin sau:<br><span class="zdk"><?php echo esc_html($zb['dk']); ?></span><button type="button" class="cp" data-copy="<?php echo esc_attr($zb['dk']); ?>">Copy</button></li>
+    <li>Bot trả lời "đã đăng ký" là xong. Nhiều người cùng nhận được: mỗi người gửi tin trên.</li>
+  </ol>
+  <p class="tip" style="margin-bottom:0">Muốn cả nhóm Zalo cùng nhận: thêm bot vào nhóm (qua link chia sẻ nhóm), rồi gửi tin trên ngay trong nhóm. Muốn dừng nhận: nhắn <b>HUY</b> cho bot.</p>
+</div>
+<?php endif; ?>
 
 <?php if ($warn) : ?>
 <div class="alert"><?php if ($sum['balance'] <= 0) : ?><b>Đã hết ngân sách:</b> số dư hiện tại <?php echo esc_html(self::money($sum['balance'])); ?><?php echo $sum['balance'] < 0 ? ' (đang nợ ' . esc_html(self::money(-$sum['balance'])) . ')' : ''; ?>. Vui lòng chuyển khoản bổ sung để quảng cáo không bị gián đoạn.<?php else : ?><b>Sắp hết ngân sách:</b> số dư hiện tại <?php echo esc_html(self::money($sum['balance'])); ?>, ước tính chỉ còn chạy được khoảng <b><?php echo esc_html(number_format($sum['days_left'], 1, ',', '.')); ?> ngày</b>. Vui lòng chuyển khoản bổ sung để quảng cáo không bị gián đoạn.<?php endif; ?><?php echo $top ? '<div>' . $topbtn('red') . '</div>' : ''; ?></div>
@@ -384,10 +404,11 @@ table.camps td:not([colspan]):not(:nth-child(2))::before{display:block;font-size
     var fb=function(){var a=document.createElement('textarea');a.value=t;a.setAttribute('readonly','');a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();var ok=false;try{ok=document.execCommand('copy')}catch(e){}document.body.removeChild(a);if(ok)done();else window.prompt('Sao chép:',t)};
     if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(done,fb)}else fb();
   }
-  var panel=document.getElementById('topup');
+  var panel=document.getElementById('topup'),zp=document.getElementById('zalo');
   document.addEventListener('click',function(e){
-    var el=e.target.closest?e.target.closest('[data-topup],[data-copy],[data-tab]'):null; if(!el) return;
+    var el=e.target.closest?e.target.closest('[data-topup],[data-copy],[data-tab],[data-zalo]'):null; if(!el) return;
     if(el.hasAttribute('data-copy')){copy(el.getAttribute('data-copy'),el);return;}
+    if(el.hasAttribute('data-zalo')){if(zp){var zo=zp.hidden;zp.hidden=!zo;if(zo)zp.scrollIntoView({behavior:'smooth',block:'start'});}return;}
     if(el.hasAttribute('data-tab')){var k=el.getAttribute('data-tab');
       [].forEach.call(document.querySelectorAll('[data-tab]'),function(x){x.classList.toggle('on',x===el)});
       [].forEach.call(document.querySelectorAll('[data-pane]'),function(x){x.hidden=x.getAttribute('data-pane')!==k});return;}

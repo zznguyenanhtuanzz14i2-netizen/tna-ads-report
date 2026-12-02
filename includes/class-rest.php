@@ -7,6 +7,7 @@
  *        (conv, calls từ bản 1.4.0 – script cũ không gửi thì tính 0)
  *
  * POST /wp-json/tnar/v1/sepay   header: Authorization: Apikey <khoá SePay>  – webhook giao dịch tiền vào của SePay
+ * POST /wp-json/tnar/v1/zalo    header: X-Bot-Api-Secret-Token: <secret>     – webhook Zalo Bot (1.5.0)
  */
 if (!defined('ABSPATH')) exit;
 
@@ -23,6 +24,11 @@ class TNAR_Rest {
                 'methods'             => 'POST',
                 'callback'            => array(__CLASS__, 'sepay'),
                 'permission_callback' => array(__CLASS__, 'auth_sepay'),
+            ));
+            register_rest_route('tnar/v1', '/zalo', array(
+                'methods'             => 'POST',
+                'callback'            => array('TNAR_Zalo', 'webhook'),
+                'permission_callback' => array('TNAR_Zalo', 'auth_webhook'),
             ));
             register_rest_route('tnar/v1', '/ping', array(
                 'methods'             => 'GET',

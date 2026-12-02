@@ -167,7 +167,65 @@ class TNAR_DB {
             KEY created_at (created_at)
         ) $cs;");
 
+        // 1.5.0: người nhận thông báo Zalo (client_id NULL = admin hoặc chờ gán; kind user|group; status active|pending|off)
+        dbDelta("CREATE TABLE " . self::t('zalo_subs') . " (
+            id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+            chat_id varchar(64) NOT NULL,
+            kind varchar(10) NOT NULL DEFAULT 'user',
+            display_name varchar(191) NULL,
+            client_id bigint(20) NULL,
+            status varchar(10) NOT NULL DEFAULT 'active',
+            err varchar(255) NULL,
+            last_text varchar(255) NULL,
+            created_at datetime NOT NULL,
+            last_msg_at datetime NULL,
+            PRIMARY KEY  (id),
+            KEY chat_id (chat_id),
+            KEY client_status (client_id,status)
+        ) $cs;");
+
+        // 1.5.0: nhật ký gửi Zalo
+        dbDelta("CREATE TABLE " . self::t('zalo_log') . " (
+            id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+            created_at datetime NOT NULL,
+            chat_id varchar(64) NULL,
+            display_name varchar(191) NULL,
+            client_id bigint(20) NOT NULL DEFAULT 0,
+            type varchar(20) NOT NULL DEFAULT '',
+            ok tinyint(1) NOT NULL DEFAULT 0,
+            err_code varchar(40) NULL,
+            err_msg varchar(255) NULL,
+            PRIMARY KEY  (id),
+            KEY created_at (created_at)
+        ) $cs;");
+
+        // 1.5.0: hàng đợi gửi Zalo chạy nền (giữ chỗ nguyên tử từng việc bằng status/claim → không gửi trùng khi cron chạy song song)
+        dbDelta("CREATE TABLE " . self::t('zalo_queue') . " (
+            id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+            created_at datetime NOT NULL,
+            kind varchar(10) NOT NULL DEFAULT 'client',
+            type varchar(20) NOT NULL DEFAULT '',
+            client_id bigint(20) NOT NULL DEFAULT 0,
+            ref varchar(40) NOT NULL DEFAULT '',
+            job longtext NULL,
+            status varchar(10) NOT NULL DEFAULT 'wait',
+            attempts int(11) NOT NULL DEFAULT 0,
+            claim varchar(20) NULL,
+            claimed_at datetime NULL,
+            PRIMARY KEY  (id),
+            KEY status_id (status,id),
+            KEY ref (ref)
+        ) $cs;");
+
         $prev = get_option('tnar_db_version');
+        // Bản thử 1.5.0 cũ lưu hàng đợi trong option → chuyển sang bảng
+        $oldq = get_option('tnar_zalo_queue');
+        if (is_array($oldq)) {
+            foreach ($oldq as $job) if (is_array($job) && !empty($job['client_id'])) $wpdb->insert(self::t('zalo_queue'), array('created_at' => current_time('mysql'), 'kind' => 'client', 'type' => mb_substr((string) ($job['type'] ?? ''), 0, 20), 'client_id' => (int) $job['client_id'], 'ref' => '', 'job' => wp_json_encode($job), 'status' => 'wait', 'attempts' => 0));
+            delete_option('tnar_zalo_queue');
+        }
+        // Bản thử 1.5.0 cũ lưu nguyên payload webhook lạ (có thể chứa tên/SĐT/nội dung tin) → xoá, bản mới chỉ lưu bộ khung
+        if ($prev !== TNAR_VERSION) delete_option('tnar_zalo_unknown');
         update_option('tnar_db_version', TNAR_VERSION);
 
         // 1.4.0: khoá webhook SePay tự sinh; mốc đồng bộ Facebook lấy từ lần đồng bộ TK gần nhất (tránh báo "dữ liệu cũ" nhầm ngay sau khi nâng cấp)

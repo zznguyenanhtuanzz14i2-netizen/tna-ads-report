@@ -125,6 +125,7 @@ class TNAR_Service {
         // Giao dịch SePay/sao kê đã ghi cho khách này: về "Chờ duyệt" (tiền vẫn đã nhận, có thể ghi cho khách khác)
         $wpdb->query($wpdb->prepare("UPDATE " . TNAR_DB::t('bank_tx') . " SET status = 'pending', client_id = 0, payment_id = 0 WHERE client_id = %d AND status = 'matched'", $id));
         $wpdb->delete(TNAR_DB::t('clients'), array('id' => $id));
+        $wpdb->delete(TNAR_DB::t('zalo_subs'), array('client_id' => $id)); // người nhận Zalo của khách
         $wpdb->query($wpdb->prepare("UPDATE " . TNAR_DB::t('campaigns') . " SET manual_client = NULL WHERE manual_client = %d", $id));
         TNAR_DB::recompute_all();
         return array('ok' => true, 'msg' => 'Đã xoá khách. Các chiến dịch của khách này đã chuyển về "chưa gán".');
@@ -176,6 +177,9 @@ class TNAR_Service {
         $pid = (int) $wpdb->insert_id;
         self::log_money('add', $p['_src'] ?? 'manual', array('id' => $pid, 'client_id' => $d['client_id'], 'pay_date' => $d['pay_date']), null, $d['amount'], $d['note']);
         // Không reset last_alert: nếu hôm nay đã gửi cảnh báo thì không gửi email thứ 2 trong ngày (mai sẽ xét lại)
+        // 1.5.0: xác nhận đã nhận tiền qua Zalo (chỉ khi THÊM khoản – sửa/xoá không gọi tới đây)
+        // Gửi chạy nền (hàng đợi) trừ khi admin bấm tay; mọi lỗi Zalo bị chặn tại đây – khoản tiền ĐÃ được ghi ở trên
+        try { TNAR_Zalo::on_payment($d['client_id'], $d['pay_date'], $d['amount'], $pid); } catch (\Throwable $e) { /* bỏ qua */ }
         $msg = sprintf('Đã thêm %s đ cho %s.', self::money($d['amount']), $c['name']);
         if (substr($d['pay_date'], 0, 7) < $c['start_month']) $msg .= ' LƯU Ý: ngày chuyển trước tháng bắt đầu tính của khách (' . date('d/m/Y', strtotime(TNAR_Calc::start_date($c))) . ') nên chưa được cộng vào số dư. Muốn tính, hãy sửa "Ngày bắt đầu tính" của khách.';
         else $msg .= self::closed_note($d['client_id'], $d['pay_date']);

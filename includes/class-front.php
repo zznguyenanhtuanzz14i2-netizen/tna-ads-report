@@ -156,6 +156,7 @@ class TNAR_Front {
             case 'new_token':      $r = TNAR_Service::new_token($p['id'] ?? 0); $back = array('tab' => 'clients', 'edit' => (int) ($p['id'] ?? 0)); break;
             case 'test_alert':     $r = TNAR_Service::test_alert($p['id'] ?? 0); $back = array('tab' => 'clients', 'edit' => (int) ($p['id'] ?? 0)); break;
             case 'add_payment':
+                TNAR_Zalo::$sync_left = 2; // bấm tay 1 khoản: gửi xác nhận ngay (tối đa 2 tin), còn lại chạy nền
                 $r = TNAR_Service::add_payment($p);
                 $back = array('tab' => 'payments', 'client' => (int) ($p['client_id'] ?? 0), 'mo' => preg_match('/^\d{4}-\d{2}/', (string) ($p['pay_date'] ?? '')) ? substr($p['pay_date'], 0, 7) : '');
                 break;
@@ -175,6 +176,7 @@ class TNAR_Front {
             case 'new_sepay_key':  $r = TNAR_Service::new_sepay_key(); $back = array('tab' => 'settings'); break;
             case 'sepay_assign':
                 $cid = (int) ($p['client_id'] ?? 0);
+                TNAR_Zalo::$sync_left = 2;
                 $r = $cid ? TNAR_Service::sepay_record((int) ($p['tx'] ?? 0), $cid) : array('ok' => false, 'msg' => 'Chọn khách để ghi giao dịch.');
                 $back = array('tab' => 'payments');
                 break;
@@ -201,6 +203,16 @@ class TNAR_Front {
                 break;
             case 'paste_cancel':   delete_transient(self::paste_k()); $r = array('ok' => true, 'msg' => 'Đã huỷ bảng xem trước.'); $back = array('tab' => 'payments'); break;
             case 'save_settings':  $r = TNAR_Service::save_settings($p); $back = array('tab' => 'settings'); break;
+            // 1.5.0: Zalo
+            case 'zalo_save':      $r = TNAR_Zalo::save($p); $back = array('tab' => 'zalo'); break;
+            case 'zalo_connect':   $r = TNAR_Zalo::connect(); $back = array('tab' => 'zalo'); break;
+            case 'zalo_info':      $r = TNAR_Zalo::webhook_info(); $back = array('tab' => 'zalo'); break;
+            case 'zalo_test':      $r = TNAR_Zalo::test_send(); $back = array('tab' => 'zalo'); break;
+            case 'zalo_admin_code':$r = TNAR_Zalo::new_admin_code(); $back = array('tab' => 'zalo'); break;
+            case 'zalo_assign':    $r = TNAR_Zalo::assign((int) ($p['sub'] ?? 0), ($p['target'] ?? '') === 'admin' ? 'admin' : (int) ($p['target'] ?? 0)); $back = array('tab' => 'zalo'); break;
+            case 'zalo_ignore':    $r = TNAR_Zalo::ignore((int) ($p['sub'] ?? 0)); $back = array('tab' => 'zalo'); break;
+            case 'zalo_toggle':    $r = TNAR_Zalo::toggle((int) ($p['sub'] ?? 0)); $back = array('tab' => 'zalo'); break;
+            case 'zalo_remove':    $r = TNAR_Zalo::remove((int) ($p['sub'] ?? 0)); $back = array('tab' => 'zalo'); break;
             case 'change_pass':
                 $back = array('tab' => 'settings');
                 $hash = get_option('tnar_front_pass');
@@ -291,6 +303,10 @@ table.ov{font-size:13px}table.ov th,table.ov td{padding:8px 6px}table.ov th{font
 .btn.rm{margin-top:5px;padding:3px 8px;font-size:12px}
 .pager{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}.pager a,.pager b{padding:4px 10px;border:1px solid #cfd5e1;border-radius:7px;font-size:13px}.pager b{background:var(--accent);color:#fff;border-color:var(--accent)}
 tr.edit td{background:#f7f9ff}.tagc{display:inline-block;font-size:11px;padding:1px 7px;border-radius:20px;background:#eef1f7;color:#4b5468;white-space:nowrap}.tagc.lock{background:#fff1e0;color:#a35b00}
+.zs{font-size:12px;padding:2px 8px;border-radius:20px;white-space:nowrap}.zs.on{background:#e9f7ee;color:#188038}.zs.off{background:#eef1f7;color:#6b7385}.zs.err{background:#fdecea;color:#d93025}.zs.grp{background:#e7f0ff;color:#0b5cff}
+.meter{height:8px;background:#eef1f7;border-radius:8px;overflow:hidden;max-width:360px;margin:6px 0}.meter i{display:block;height:100%;background:var(--accent)}.meter.hot i{background:var(--red)}
+.code.nw{white-space:nowrap;word-break:normal}
+.zpend{border:2px solid #f3d48a;background:#fffbf0}.zpend td{vertical-align:top}
 .log td{font-size:13px}.log th{position:sticky;top:0;z-index:1}.src{font-size:11px;padding:1px 7px;border-radius:20px;background:#eef1f7;white-space:nowrap}.src.sepay{background:#e7f0ff;color:#0b5cff}.src.paste{background:#e9f7ee;color:#188038}
 </style>';
     }
@@ -311,14 +327,14 @@ tr.edit td{background:#f7f9ff}.tagc{display:inline-block;font-size:11px;padding:
 
     private static function render() {
         $tab = isset($_GET['tab']) ? sanitize_key(wp_unslash($_GET['tab'])) : 'overview';
-        $tabs = array('overview' => 'Tổng quan', 'clients' => 'Khách hàng', 'campaigns' => 'Tài khoản & chiến dịch', 'payments' => 'Tiền khách chuyển', 'closing' => 'Chốt sổ', 'settings' => 'Cài đặt');
+        $tabs = array('overview' => 'Tổng quan', 'clients' => 'Khách hàng', 'campaigns' => 'Tài khoản & chiến dịch', 'payments' => 'Tiền khách chuyển', 'closing' => 'Chốt sổ', 'zalo' => 'Zalo', 'settings' => 'Cài đặt');
         if (!isset($tabs[$tab])) $tab = 'overview';
         self::head($tabs[$tab] . ' – Quản lý báo cáo');
         echo '<div class="top"><div class="in"><div class="brand">📊 Báo cáo QC</div><nav class="nav">';
         list($un_n) = TNAR_DB::unassigned(current_time('Y-m') . '-01', current_time('Y-m-d'));
         $pend = TNAR_DB::bank_tx_count('pending');
-        $badge = array('campaigns' => (int) $un_n, 'payments' => $pend);
-        foreach ($tabs as $k => $label) echo '<a class="' . ($k === $tab ? 'on' : '') . '" href="' . esc_url(self::url(array('tab' => $k))) . '">' . self::e($label) . (!empty($badge[$k]) ? ' <span class="badge" title="' . ($k === 'payments' ? 'Giao dịch SePay chờ duyệt' : 'Chiến dịch chưa gán') . '">' . (int) $badge[$k] . '</span>' : '') . '</a>';
+        $badge = array('campaigns' => (int) $un_n, 'payments' => $pend, 'zalo' => TNAR_Zalo::pending_count());
+        foreach ($tabs as $k => $label) echo '<a class="' . ($k === $tab ? 'on' : '') . '" href="' . esc_url(self::url(array('tab' => $k))) . '">' . self::e($label) . (!empty($badge[$k]) ? ' <span class="badge" title="' . ($k === 'payments' ? 'Giao dịch SePay chờ duyệt' : ($k === 'zalo' ? 'Tin Zalo chờ gán' : 'Chiến dịch chưa gán')) . '">' . (int) $badge[$k] . '</span>' : '') . '</a>';
         echo '</nav><a class="out" href="' . esc_url(self::url(array('do' => 'logout', '_csrf' => self::csrf()))) . '">Đăng xuất</a></div></div><div class="wrap">';
         $f = self::flash();
         if ($f) echo '<div class="msg ' . esc_attr($f['type']) . '">' . self::e($f['msg']) . '</div>';
@@ -466,6 +482,11 @@ tr.edit td{background:#f7f9ff}.tagc{display:inline-block;font-size:11px;padding:
         if (!$is_new) {
             $link = TNAR_Report::url($c);
             echo '<label>Link báo cáo</label><div><a class="code" href="' . esc_url($link) . '" target="_blank">' . self::e($link) . '</a> <a href="#" class="small" onclick="return tnarCopy(\'' . esc_js($link) . '\',this)">Copy</a></div>';
+        }
+        if (!$is_new && TNAR_Zalo::connected($s)) {
+            $zn = TNAR_Zalo::count_client((int) $c['id']); $dk = TNAR_Zalo::dk_text($c, $s);
+            echo '<label>Thông báo Zalo</label><div>' . ($zn ? '<span class="pos">Đang nhận: ' . $zn . ' người/nhóm</span>' : '<span class="muted">Chưa có người nhận Zalo</span>') . ' · <a href="' . esc_url(self::url(array('tab' => 'zalo'))) . '">Quản lý ở tab Zalo</a>'
+                . '<div class="hint">Khách nhắn bot tin <code>' . self::e($dk) . '</code> <a href="#" class="small" onclick="return tnarCopy(\'' . esc_js($dk) . '\',this)">Copy</a> (hoặc bấm nút "Nhận thông báo qua Zalo" trên trang báo cáo).</div></div>';
         }
         echo '<div></div><div><button class="btn">' . ($is_new ? 'Thêm khách' : 'Lưu thay đổi') . '</button></div>';
         echo '</div></form></div>';
@@ -781,6 +802,142 @@ tr.edit td{background:#f7f9ff}.tagc{display:inline-block;font-size:11px;padding:
 
     /* ---------- Cài đặt ---------- */
 
+    /* ---------- Zalo (1.5.0) ---------- */
+
+    private static function tab_zalo() {
+        $s = tnar_settings();
+        $bot = TNAR_Zalo::bot();
+        $conn = TNAR_Zalo::connected($s);
+        $tok = TNAR_Zalo::token($s);
+        $clients = TNAR_DB::clients();
+        $names = array();
+        foreach ($clients as $c) $names[(int) $c['id']] = $c;
+        echo '<h1>Thông báo Zalo</h1>';
+
+        // --- Trạng thái + đăng ký admin
+        $cnt = TNAR_Zalo::month_count(); $lim = TNAR_Zalo::FREE_MSGS; $pct = min(100, round($cnt / $lim * 100));
+        $use = TNAR_Zalo::usage_counts();
+        echo '<div class="grid2"><div class="card"><h2>Kết nối</h2>';
+        if ($conn) echo '<p style="margin-top:0"><span class="pos"><b>● Đã kết nối:</b></span> ' . self::e($bot['name'] ?: $bot['id']) . ($bot['account'] ? ' <span class="muted">(' . self::e($bot['account']) . ')</span>' : '') . ' <span class="muted small">· token ' . self::e(TNAR_Zalo::mask($tok)) . ' · ' . self::e($bot['time'] ?? '') . '</span></p>';
+        elseif ($tok !== '') echo '<p style="margin-top:0" class="neg">● Đã có token (' . self::e(TNAR_Zalo::mask($tok)) . ') nhưng chưa kết nối được' . (!empty($bot['error']) ? ': ' . self::e($bot['error']) : '') . '. Bấm "Kết nối" hoặc dán token mới.</p>';
+        else echo '<p style="margin-top:0" class="muted">● Chưa có token. Tạo bot: app Zalo → <b>Zalo Bot Manager</b> → <b>Tạo bot</b> → copy token, dán vào ô Token bên dưới.</p>';
+        $wh = get_option('tnar_zalo_webhook'); $wi = get_option('tnar_zalo_whinfo'); $last = get_option('tnar_zalo_last_hook');
+        echo '<p class="small" style="margin:6px 0"><b>Webhook:</b> <span class="code">' . self::e(rest_url('tnar/v1/zalo')) . '</span>' . (is_array($wh) ? ' <span class="pos">đã đặt ' . self::e($wh['time']) . '</span>' : ' <span class="muted">chưa đặt</span>') . '</p>';
+        if (is_array($wi)) {
+            echo '<p class="small muted" style="margin:4px 0">Kiểm tra lúc ' . self::e($wi['time']) . ': ' . ($wi['ok'] ? '' : '<span class="neg">' . self::e($wi['error']) . '</span>');
+            foreach ($wi['data'] as $k => $v) echo '<br>' . self::e($k) . ': <b>' . self::e($v) . '</b>';
+            echo '</p>';
+        }
+        echo '<p class="small muted" style="margin:4px 0">Tin nhận gần nhất từ Zalo: ' . ($last ? self::e($last) : 'chưa có') . '</p>';
+        echo '<div class="row" style="margin-top:10px">';
+        echo '<form method="post" class="inline" action="' . esc_url(self::url()) . '">' . self::hidden('zalo_connect') . '<button class="btn sm"' . ($tok === '' ? ' disabled' : '') . '>Kết nối</button></form>';
+        echo '<form method="post" class="inline" action="' . esc_url(self::url()) . '">' . self::hidden('zalo_info') . '<button class="btn sm sec"' . ($tok === '' ? ' disabled' : '') . '>Kiểm tra webhook</button></form>';
+        echo '<form method="post" class="inline" action="' . esc_url(self::url()) . '">' . self::hidden('zalo_test') . '<button class="btn sm sec"' . ($conn ? '' : ' disabled') . '>Gửi tin thử cho admin</button></form></div>';
+        echo '<p style="margin:14px 0 0"><b>Tin đã gửi tháng ' . self::e(current_time('m/Y')) . ':</b> ' . self::money($cnt) . ' / ' . self::money($lim) . (!empty($s['zalo_paid']) ? ' <span class="muted small">(đã nâng gói – không chặn)</span>' : '') . '</p><div class="meter' . ($pct >= 90 ? ' hot' : '') . '"><i style="width:' . (int) $pct . '%"></i></div>';
+        $qn = TNAR_Zalo::queue_count();
+        if ($qn) echo '<p class="small muted" style="margin:4px 0">Đang chờ gửi (chạy nền): <b>' . (int) $qn . '</b> việc. Nếu số này không giảm sau vài phút: hosting chặn gọi vòng về chính site – bật Cron thật (wp-cron.php) để gửi.</p>';
+        if ($pct >= 90) echo '<div class="msg warn" style="margin:6px 0">Sắp hết ' . self::money($lim) . ' tin/tháng của gói Free. Hết hạn mức thì tin chuyển sang email dự phòng.</div>';
+        echo '<p class="small muted" style="margin:4px 0">Người dùng đã đăng ký: ' . $use['users'] . '/' . TNAR_Zalo::FREE_USERS . ' · Nhóm: ' . $use['groups'] . '/' . TNAR_Zalo::FREE_GROUPS . ' (gói Free; nhóm đang beta)' . ($use['users'] >= TNAR_Zalo::FREE_USERS - 5 || $use['groups'] > TNAR_Zalo::FREE_GROUPS ? ' <span class="neg">– gần/vượt giới hạn</span>' : '') . '</p>';
+        echo '</div>';
+
+        $code = TNAR_Zalo::admin_code();
+        $admins = array_values(array_filter(TNAR_Zalo::all_subs(), function ($x) { return $x['client_id'] === null; }));
+        echo '<div class="card"><h2>Người nhận của admin</h2><p style="margin-top:0">Mở bot trên Zalo (hoặc trong nhóm có bot) và nhắn:</p><p><span class="code" style="font-size:16px;font-weight:700">DK ADMIN ' . self::e($code) . '</span> <a href="#" class="small" onclick="return tnarCopy(\'' . esc_js('DK ADMIN ' . $code) . '\',this)">Copy</a></p>';
+        echo '<p class="small muted">Admin nhận cảnh báo ngân sách của mọi khách' . (!empty($s['zalo_t_stale']) ? ' và báo dữ liệu ngừng cập nhật' : '') . '. Đã nhận Zalo thì không gửi email cho admin nữa (email chỉ dự phòng khi Zalo lỗi).</p>';
+        self::zalo_sub_rows($admins, null, false);
+        echo '<form method="post" action="' . esc_url(self::url()) . '" onsubmit="return confirm(\'Tạo mã mới? Mã cũ không dùng để đăng ký được nữa (người đã đăng ký vẫn giữ).\')" style="margin-top:10px">' . self::hidden('zalo_admin_code') . '<button class="btn sm sec">Tạo mã DK ADMIN mới</button></form></div></div>';
+
+        // --- Chờ gán
+        $pend = TNAR_Zalo::pending();
+        echo '<div class="card' . ($pend ? ' zpend' : '') . '"><h2>Chờ gán' . ($pend ? ' <span class="badge">' . count($pend) . '</span>' : '') . '</h2>';
+        if (!$pend) echo '<p class="muted" style="margin:0">Không có tin nào chờ gán. Tin nhắn bot không khớp mã DK (hoặc thiếu số xác thực) sẽ hiện ở đây để gán tay.</p>';
+        else {
+            $map = TNAR_DB::pay_codes();
+            echo '<table><thead><tr><th>Thời gian</th><th>Người / nhóm</th><th>Nội dung</th><th>Gợi ý</th><th>Gán cho</th></tr></thead><tbody>';
+            foreach ($pend as $x) {
+                $cmd = TNAR_Zalo::parse_command($x['last_text']);
+                $sug = 0;
+                if ($cmd && $cmd['cmd'] === 'dk' && isset($map[$cmd['code']]) && count($map[$cmd['code']]) === 1) $sug = (int) $map[$cmd['code']][0];
+                echo '<tr><td class="small">' . self::e(date('H:i d/m/Y', strtotime($x['last_msg_at'] ?: $x['created_at']))) . '</td><td><b>' . self::e($x['display_name'] ?: '(không tên)') . '</b>' . ($x['kind'] === 'group' ? ' <span class="zs grp">Nhóm</span>' : '') . '<div class="muted small">' . self::e($x['chat_id']) . '</div></td><td>' . self::e($x['last_text']) . '</td>';
+                echo '<td class="sug">' . ($sug && isset($names[$sug]) ? self::e(self::client_label($names[$sug])) : ($cmd && $cmd['cmd'] === 'admin' ? 'Admin (sai mã)' : '<span class="muted">—</span>')) . '</td>';
+                echo '<td><form method="post" class="row" action="' . esc_url(self::url()) . '">' . self::hidden('zalo_assign', array('sub' => (int) $x['id'])) . '<select name="target" class="sel"><option value="">— Chọn khách —</option><option value="admin">Admin (mình)</option>' . self::client_options($clients, $sug) . '</select><button class="btn sm">Gán</button></form>';
+                echo '<form method="post" class="inline" action="' . esc_url(self::url()) . '">' . self::hidden('zalo_ignore', array('sub' => (int) $x['id'])) . '<button class="btn sm sec rm">Bỏ qua</button></form></td></tr>';
+            }
+            echo '</tbody></table>';
+        }
+        echo '</div>';
+
+        // --- Người nhận theo khách
+        $by = array();
+        foreach (TNAR_Zalo::all_subs() as $x) if ($x['client_id'] !== null) $by[(int) $x['client_id']][] = $x;
+        echo '<div class="card"><h2>Người nhận theo khách</h2>';
+        echo '<table><thead><tr><th>Khách</th><th>Tin đăng ký (khách nhắn bot)</th><th>Người nhận Zalo</th></tr></thead><tbody>';
+        if (!$clients) echo '<tr><td colspan="3" class="muted">Chưa có khách.</td></tr>';
+        foreach ($clients as $c) {
+            if (empty($c['active']) && empty($by[(int) $c['id']])) continue;
+            $dk = TNAR_Zalo::dk_text($c, $s);
+            echo '<tr><td><a href="' . esc_url(self::url(array('tab' => 'clients', 'edit' => $c['id']))) . '"><b>' . self::e($c['name']) . '</b></a>' . (empty($c['active']) ? ' <span class="muted small">tạm tắt</span>' : '') . '</td><td><span class="code nw">' . self::e($dk) . '</span> <a href="#" class="small" onclick="return tnarCopy(\'' . esc_js($dk) . '\',this)">Copy</a></td><td>';
+            if (empty($by[(int) $c['id']])) echo '<span class="muted">Chưa có' . (!empty($s['zalo_email_fallback']) ? ' – dùng email' : '') . '</span>';
+            else self::zalo_sub_rows($by[(int) $c['id']], $c, true);
+            echo '</td></tr>';
+        }
+        // người nhận của khách đã xoá (phòng hờ)
+        foreach ($by as $cid => $list) if (!isset($names[$cid])) { echo '<tr><td class="muted">Khách #' . (int) $cid . ' (đã xoá)</td><td></td><td>'; self::zalo_sub_rows($list, null, true); echo '</td></tr>'; }
+        echo '</tbody></table><p class="small muted" style="margin:10px 0 0">Khách mở trang báo cáo → nút <b>Nhận thông báo qua Zalo</b> → mở bot, gửi tin DK. Thêm bot vào nhóm Zalo (qua link chia sẻ nhóm) rồi nhắn tin DK trong nhóm để cả nhóm nhận. Một khách có thể có nhiều người/nhóm nhận. Người nhận nhắn <b>HUY</b> để dừng.</p></div>';
+
+        // --- Cài đặt Zalo
+        echo '<div class="card"><h2>Cài đặt Zalo</h2><form method="post" action="' . esc_url(self::url()) . '">' . self::hidden('zalo_save') . '<div class="form">';
+        echo '<label>Token bot</label><div><input type="password" name="zalo_token" class="w-full" autocomplete="new-password" placeholder="' . esc_attr($tok !== '' ? 'Đã lưu token (' . TNAR_Zalo::mask($tok) . ') – để trống nếu không đổi' : 'Dán token bot vào đây') . '">'
+            . ($tok !== '' ? ' <label class="small"><input type="checkbox" name="zalo_token_clear" value="1"> Xoá token (ngừng gửi Zalo)</label>' : '')
+            . '<div class="hint">App Zalo → <b>Zalo Bot Manager</b> → chọn bot → <b>Reset token</b> → copy token mới dán vào đây → Lưu (tự kết nối và đặt webhook). Token không hiện lại trên trang, chỉ 4 ký tự cuối.</div></div>';
+        echo '<label>Link mở bot</label><div><input type="text" name="zalo_bot_link" class="w-full" value="' . esc_attr($s['zalo_bot_link']) . '" placeholder="' . esc_attr(TNAR_Zalo::bot_link($s) ?: 'VD https://zalo.me/…') . '"><div class="hint">Để trống = dùng link lấy từ Zalo khi kết nối (nếu có). Không có link thì trang khách hướng dẫn tìm bot theo tên "' . self::e(TNAR_Zalo::bot_name() ?: 'tên bot') . '".</div></div>';
+        $tg = function ($k, $label, $hint = '') use ($s) { return '<div><label><input type="checkbox" name="' . esc_attr($k) . '" value="1" ' . checked(!empty($s[$k]), true, false) . '> ' . $label . '</label>' . ($hint ? '<div class="hint" style="margin:0 0 6px 22px">' . $hint . '</div>' : '') . '</div>'; };
+        echo '<label>Loại tin gửi</label><div>';
+        echo $tg('zalo_t_budget', '<b>Sắp hết ngân sách</b> – khách + admin', 'Dùng điều kiện của cảnh báo email (dưới số ngày đặt ở từng khách, tối đa 1 lần/ngày, trong khung giờ ở tab Cài đặt). Gửi khách khi khách bật "Gửi cả cho khách".');
+        echo '<div style="margin:-2px 0 8px 22px">' . $tg('zalo_budget_qr', 'Gửi kèm ảnh mã QR (sendPhoto)', 'Thêm 1 tin ảnh mỗi người nhận – tốn hạn mức gấp đôi.') . '</div>';
+        echo $tg('zalo_t_payment', '<b>Xác nhận đã nhận tiền</b> – gửi khách khi có khoản mới (nhập tay, SePay, sao kê)', 'Không gửi khi sửa/xoá khoản.');
+        echo '<div style="margin:-2px 0 8px 22px">' . $tg('zalo_skip_old', 'Không gửi khoản có ngày cũ hơn ' . TNAR_Zalo::OLD_DAYS . ' ngày (dán sao kê lùi ngày)') . '</div>';
+        echo $tg('zalo_t_monthly', '<b>Tổng kết tháng</b> – chi phí FB/Google, phí, VAT, kết quả, giá/KQ, số dư cuối');
+        echo '<div style="margin:-2px 0 8px 22px" class="row"><label><input type="radio" name="zalo_monthly_when" value="closed" ' . checked($s['zalo_monthly_when'] !== 'day1', true, false) . '> sau khi chốt sổ tháng</label><label><input type="radio" name="zalo_monthly_when" value="day1" ' . checked($s['zalo_monthly_when'], 'day1', false) . '> từ ngày 1 (tạm tính)</label></div>';
+        echo $tg('zalo_t_stale', '<b>Dữ liệu ngừng cập nhật / token lỗi</b> – chỉ gửi admin');
+        echo '</div>';
+        echo '<label>Đăng ký an toàn</label><div>' . $tg('zalo_strict', 'Tin DK phải kèm số xác thực 6 chữ số (khuyên dùng)', 'Mã khách (VD KH12) dễ đoán: người lạ nhắn "DK KH12" có thể xem số dư của khách. Bật: tin DK trên trang báo cáo có thêm dãy số riêng của khách; nhắn thiếu/sai số → vào Chờ gán để mình duyệt.') . '</div>';
+        echo '<label>Email dự phòng</label><div>' . $tg('zalo_email_fallback', 'Gửi email cho khách khi Zalo lỗi hoặc khách chưa đăng ký Zalo', 'Áp dụng cho xác nhận nhận tiền và tổng kết tháng. Cảnh báo ngân sách vẫn gửi email như cũ cho khách chưa đăng ký Zalo.') . '</div>';
+        echo '<label>Gói bot</label><div>' . $tg('zalo_paid', 'Đã nâng gói trả phí (không tự chặn khi đủ ' . self::money(TNAR_Zalo::FREE_MSGS) . ' tin/tháng)') . '</div>';
+        echo '<label>Ký tên cuối tin</label><div><input type="text" name="zalo_sign" class="w-m" value="' . esc_attr($s['zalo_sign']) . '"></div>';
+        echo '<div></div><div><button class="btn">Lưu cài đặt Zalo</button></div></div></form></div>';
+
+        // --- Nhật ký gửi
+        $types = array('budget' => 'Ngân sách', 'budget_qr' => 'Ảnh QR', 'payment' => 'Nhận tiền', 'monthly' => 'Tổng kết', 'stale' => 'Dữ liệu cũ', 'reply' => 'Trả lời', 'test' => 'Tin thử');
+        echo '<div class="card"><h2>Nhật ký gửi Zalo <small class="muted" style="font-weight:400">(50 tin gần nhất)</small></h2><div style="max-height:460px;overflow:auto"><table class="log"><thead><tr><th>Thời gian</th><th>Người nhận</th><th>Khách</th><th>Loại</th><th>Kết quả</th></tr></thead><tbody>';
+        $rows = TNAR_Zalo::log_rows(50);
+        if (!$rows) echo '<tr><td colspan="5" class="muted">Chưa gửi tin nào.</td></tr>';
+        foreach ($rows as $r) {
+            echo '<tr><td class="small">' . self::e(date('H:i d/m/Y', strtotime($r['created_at']))) . '</td><td>' . self::e($r['display_name'] ?: $r['chat_id']) . '</td><td>' . self::e((int) $r['client_id'] && isset($names[(int) $r['client_id']]) ? $names[(int) $r['client_id']]['name'] : ((int) $r['client_id'] ? '#' . $r['client_id'] : '—')) . '</td><td>' . self::e($types[$r['type']] ?? $r['type']) . '</td><td>' . ($r['ok'] ? '<span class="zs on">OK</span>' : '<span class="zs err">Lỗi</span> <span class="small">' . self::e(trim($r['err_code'] . ' ' . $r['err_msg'])) . '</span>') . '</td></tr>';
+        }
+        echo '</tbody></table></div></div>';
+
+        $unk = get_option('tnar_zalo_unknown');
+        if (is_array($unk) && $unk) {
+            echo '<div class="card"><details><summary><b>Payload webhook lạ (' . count($unk) . ')</b> <span class="muted small">– dữ liệu Zalo gửi tới mà plugin chưa đọc được, dùng để chỉnh bộ đọc</span></summary>';
+            foreach ($unk as $u) echo '<p class="small" style="margin:8px 0 0"><b>' . self::e($u['time']) . '</b> – ' . self::e($u['why']) . '</p><pre>' . self::e($u['raw']) . '</pre>';
+            echo '</details></div>';
+        }
+    }
+
+    /** Danh sách người nhận (admin hoặc 1 khách) kèm nút tắt/bật/xoá */
+    private static function zalo_sub_rows($list, $client, $compact) {
+        if (!$list) { echo '<p class="muted small" style="margin:0">Chưa có người nhận.</p>'; return; }
+        foreach ($list as $x) {
+            $st = $x['status'] === 'active' ? '<span class="zs on">Đang nhận</span>' : (strpos((string) $x['err'], 'auto:') === 0 ? '<span class="zs err" title="' . esc_attr(substr($x['err'], 5)) . '">Không gửi được</span>' : ($x['err'] === 'huy' ? '<span class="zs off">Đã nhắn HUY</span>' : '<span class="zs off">Đã tắt</span>'));
+            echo '<div class="row" style="gap:6px;margin:3px 0"><b>' . self::e($x['display_name'] ?: '(không tên)') . '</b>' . ($x['kind'] === 'group' ? '<span class="zs grp">Nhóm</span>' : '') . $st
+                . '<span class="muted small">từ ' . self::e(date('d/m/Y', strtotime($x['created_at']))) . ($x['last_msg_at'] ? ' · nhắn cuối ' . self::e(date('d/m H:i', strtotime($x['last_msg_at']))) : '') . '</span>';
+            if (strpos((string) $x['err'], 'auto:') === 0) echo '<span class="small neg">' . self::e(substr($x['err'], 5)) . '</span>';
+            echo '<form method="post" class="inline" action="' . esc_url(self::url()) . '">' . self::hidden('zalo_toggle', array('sub' => (int) $x['id'])) . '<button class="btn sm sec">' . ($x['status'] === 'active' ? 'Tắt' : 'Bật') . '</button></form>';
+            echo '<form method="post" class="inline" action="' . esc_url(self::url()) . '" onsubmit="return confirm(\'Xoá người nhận này?\')">' . self::hidden('zalo_remove', array('sub' => (int) $x['id'])) . '<button class="btn sm del">Xoá</button></form></div>';
+        }
+    }
+
     private static function tab_settings() {
         $s = tnar_settings();
         echo '<h1>Cài đặt</h1>';
@@ -813,6 +970,7 @@ tr.edit td{background:#f7f9ff}.tagc{display:inline-block;font-size:11px;padding:
         echo '<div></div><div><button class="btn">Lưu cài đặt</button></div></div></form>';
         echo '<form method="post" id="tnar-chk-token" action="' . esc_url(self::url()) . '">' . self::hidden('check_token') . '</form></div>';
 
+        echo '<div class="card"><h2>Thông báo qua Zalo Bot</h2><p style="margin:0">' . (TNAR_Zalo::connected($s) ? '<span class="pos">● Đã kết nối bot ' . self::e(TNAR_Zalo::bot_name()) . '</span>' : '<span class="muted">● Chưa kết nối</span>') . ' – token, loại tin, người nhận, nhật ký gửi ở <a href="' . esc_url(self::url(array('tab' => 'zalo'))) . '"><b>tab Zalo</b></a>.</p></div>';
         echo '<div class="grid2"><div class="card"><h2>Google Ads Script (MCC)</h2>';
         echo '<p>Dán 2 giá trị này vào đầu file <code>google-ads-script.js</code>:</p>';
         echo '<p><b>ENDPOINT</b><br><span class="code">' . self::e(rest_url('tnar/v1/google')) . '</span></p>';

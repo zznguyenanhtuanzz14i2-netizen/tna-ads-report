@@ -1,5 +1,12 @@
 # Lịch sử phiên bản
 
+## 1.5.0
+- Thông báo qua Zalo Bot: tab Zalo (kết nối bằng Bot Token, gửi tin thử, người nhận theo khách, chờ gán, nhật ký, đếm tin tháng).
+- Khách/nhóm Zalo đăng ký bằng tin "DK <MÃ> <6 số>" (số xác thực hiện trên trang báo cáo của khách).
+- Tin bật sẵn: sắp hết ngân sách, xác nhận đã nhận tiền. Làm sẵn nhưng tắt: tổng kết tháng, báo dữ liệu lỗi.
+- Email chỉ là dự phòng khi Zalo lỗi hoặc khách chưa đăng ký.
+- Gửi Zalo chạy nền qua hàng đợi, không làm chậm webhook SePay hay việc ghi tiền; chống gửi trùng.
+
 ## 1.4.1
 - Chốt sổ tháng: tháng đã chốt giữ nguyên số; chênh lệch phát sinh sau đó thành dòng "Điều chỉnh tháng X" ở tháng sau; có Mở chốt.
 - Tiền khách chuyển: lọc theo khách/tháng, tổng tháng, nút Sửa, hỏi trước khi xoá, nhật ký thao tác tiền.

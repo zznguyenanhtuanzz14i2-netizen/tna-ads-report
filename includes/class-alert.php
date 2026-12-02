@@ -1,27 +1,60 @@
 <?php
-/** Cảnh báo sắp hết ngân sách qua email (tối đa 1 email/khách/ngày, chỉ gửi trong khung giờ cài đặt) */
+/** Cảnh báo sắp hết ngân sách qua email + Zalo (tối đa 1 lần/khách/ngày, chỉ gửi trong khung giờ cài đặt) */
 if (!defined('ABSPATH')) exit;
 
 class TNAR_Alert {
 
     public static function check_all($force = false) {
         $s = tnar_settings();
-        if (empty($s['alert_enabled']) && !$force) return array();
+        if (empty($s['alert_enabled']) && !TNAR_Zalo::type_on('budget', $s) && !$force) return array();
         $hour = (int) current_time('G');
         if (!$force && ($hour < (int) $s['alert_hour_from'] || $hour >= (int) $s['alert_hour_to'])) return array();
 
-        $sent = array();
+        global $wpdb;
+        $sent = array(); $ct = TNAR_DB::t('clients');
         foreach (TNAR_DB::clients(true) as $c) {
+            $today = current_time('Y-m-d');
             $sum = TNAR_DB::summary($c);
-            if (!self::should_alert($c, $sum, current_time('Y-m-d'))) continue;
-            if (self::send($c, $sum, $s)) {
-                global $wpdb;
-                $wpdb->update(TNAR_DB::t('clients'), array('last_alert' => current_time('Y-m-d')), array('id' => $c['id']));
-                $sent[] = $c['name'];
+            if (!self::should_alert($c, $sum, $today)) continue;
+            // Giữ chỗ nguyên tử "đã cảnh báo hôm nay" TRƯỚC khi gửi: 2 lượt cron chạy song song chỉ 1 lượt gửi (Zalo + email)
+            if (!$wpdb->query($wpdb->prepare("UPDATE $ct SET last_alert = %s WHERE id = %d AND (last_alert IS NULL OR last_alert <> %s)", $today, (int) $c['id'], $today))) continue;
+            $ok = false;
+            try { $ok = self::notify($c, $sum, $s); } catch (\Throwable $e) { $ok = false; }
+            if ($ok) $sent[] = $c['name'];
+            else { // không gửi được kênh nào → trả lại để lượt sau thử lại
+                if (empty($c['last_alert'])) $wpdb->query($wpdb->prepare("UPDATE $ct SET last_alert = NULL WHERE id = %d", (int) $c['id']));
+                else $wpdb->update($ct, array('last_alert' => $c['last_alert']), array('id' => (int) $c['id']));
             }
         }
         if ($sent) update_option('tnar_alert_log', array('time' => current_time('mysql'), 'clients' => $sent), false);
         return $sent;
+    }
+
+    /**
+     * Gửi cảnh báo 1 khách: Zalo (khách nếu "Gửi cả cho khách", và admin) + email.
+     * Email là dự phòng: admin không nhận email khi đã nhận Zalo; khách nhận email khi chưa đăng ký Zalo hoặc Zalo lỗi hết.
+     * Trả về true nếu gửi được ít nhất 1 kênh (→ đánh dấu đã gửi hôm nay).
+     */
+    public static function notify($client, $sum, $s = null) {
+        if (!$s) $s = tnar_settings();
+        $zc = array('ok' => 0); $za = array('ok' => 0);
+        if (TNAR_Zalo::type_on('budget', $s)) {
+            if (!empty($client['alert_client'])) {
+                $photo = '';
+                if (!empty($s['zalo_budget_qr'])) { $top = TNAR_Report::topup($client, $sum, $s); if ($top) $photo = $top['banks'][0]['qr']; }
+                $zc = TNAR_Zalo::send_client($client['id'], TNAR_Zalo::text_budget($client, $sum, $s), 'budget', $photo);
+            }
+            $za = TNAR_Zalo::send_admin(TNAR_Zalo::text_budget_admin($client, $sum, $s), 'budget');
+        }
+        $any = ($zc['ok'] + $za['ok']) > 0;
+        if (!empty($s['alert_enabled'])) {
+            $to = array();
+            if ($za['ok'] === 0 && !empty($s['admin_email']) && is_email($s['admin_email'])) $to[] = $s['admin_email'];
+            if (!empty($client['alert_client']) && $zc['ok'] === 0) $to = array_merge($to, TNAR_Zalo::client_emails($client));
+            $to = array_values(array_unique($to));
+            if ($to && self::send($client, $sum, $s, $to)) $any = true;
+        }
+        return $any;
     }
 
     /** Điều kiện gửi: đang chi tiêu, số ngày còn lại < ngưỡng, hôm nay chưa gửi */
@@ -44,9 +77,10 @@ class TNAR_Alert {
         return array_values(array_unique($to));
     }
 
-    public static function send($client, $sum, $s = null) {
+    /** Email cảnh báo. $to = null → admin + email khách (nếu "Gửi cả cho khách") như bản cũ */
+    public static function send($client, $sum, $s = null, $to = null) {
         if (!$s) $s = tnar_settings();
-        $to = self::recipients($client, $s);
+        if ($to === null) $to = self::recipients($client, $s);
         if (!$to) return false;
 
         $days  = $sum['days_left'];
@@ -117,7 +151,7 @@ class TNAR_Alert {
         return $out;
     }
 
-    /** Gửi email cho mình khi chuyển sang trạng thái dữ liệu cũ (tối đa 1 email/6 giờ). Chạy trong tnar_hourly. */
+    /** Báo cho mình (Zalo admin nếu bật, không thì email) khi chuyển sang trạng thái dữ liệu cũ (tối đa 1 lần/6 giờ). Chạy trong tnar_hourly. */
     public static function check_stale($now = null) {
         $now = $now ?: current_time('mysql');
         $st = self::stale($now);
@@ -129,6 +163,19 @@ class TNAR_Alert {
         $last = get_option('tnar_stale_mail');
         if ($last && strtotime($now) - strtotime($last) < 6 * 3600) return false;
         $s = tnar_settings();
+        // Zalo (bật loại tin "Dữ liệu cũ/token lỗi"): chỉ gửi admin; email là dự phòng khi Zalo không gửi được
+        $zok = 0;
+        if (TNAR_Zalo::type_on('stale', $s)) {
+            $zt = 'Số liệu quảng cáo đang ngừng cập nhật:';
+            foreach ($st as $x) $zt .= "\n- " . $x['src'] . ': ' . $x['msg'] . "\n  Cách khắc phục: " . $x['fix'];
+            $zt .= "\nTrang quản lý: " . TNAR_Front::url();
+            $zok = TNAR_Zalo::send_admin($zt, 'stale')['ok'];
+        }
+        if ($zok) {
+            update_option('tnar_stale_state', $keys, false);
+            update_option('tnar_stale_mail', $now, false);
+            return true;
+        }
         if (empty($s['admin_email']) || !is_email($s['admin_email'])) return false;
         $body = '<div style="font-family:Arial,sans-serif;font-size:15px;color:#222;line-height:1.6"><p>Số liệu quảng cáo trên trang báo cáo đang <b>ngừng cập nhật</b>:</p><ul>';
         foreach ($st as $x) $body .= '<li><b>' . esc_html($x['src']) . ':</b> ' . esc_html($x['msg']) . '<br><i>Cách khắc phục:</i> ' . esc_html($x['fix']) . '</li>';

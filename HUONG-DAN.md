@@ -1,4 +1,4 @@
-# Hướng dẫn cài đặt TNA Ads Report (bản 1.4.1)
+# Hướng dẫn cài đặt TNA Ads Report (bản 1.5.0)
 
 ## 1. Cài / cập nhật plugin
 - Lần đầu: WordPress → Plugin → Cài mới → Tải plugin lên → chọn `tna-ads-report.zip` → Kích hoạt.
@@ -79,7 +79,37 @@ Chiến dịch chưa gán vẫn tốn tiền nhưng chưa tính cho ai → Tổn
 - Tab Chốt sổ hiện từng khách: đã chốt tới tháng nào, số đã chốt, **lệch so với số chốt** (chi phí/tiền ghi thêm). **Mở chốt** = xoá số đã chốt của tháng đó và các tháng sau → tính lại theo số hiện tại (rồi chốt lại).
 - Xem khoảng ngày: tháng đã chốt nằm trọn trong khoảng dùng số đã chốt; chỉ một phần tháng thì tính lại bằng phí/VAT lúc chốt.
 
-## 13. Hằng ngày
+## 13. Thông báo qua Zalo Bot (1.5.0)
+**Tạo bot (1 lần):**
+1. Mở app **Zalo** trên điện thoại → tìm **Zalo Bot Manager** → **Tạo bot** → đặt tên (VD *Bot Tuấn Nguyễn Ads*).
+2. Trong Zalo Bot Manager chọn bot → **Reset token** → copy token mới (token cũ hết hiệu lực).
+3. Trang quản lý → tab **Zalo** → ô **Token bot** → dán → **Lưu cài đặt Zalo**. Plugin tự **Kết nối** (lấy tên bot + đặt webhook `https://…/wp-json/tnar/v1/zalo` kèm khoá bí mật tự sinh). Báo lỗi thì bấm **Kết nối** lại; lộ token thì Reset token trên Zalo và dán token mới. Token không hiện lại trên trang (chỉ 4 ký tự cuối).
+4. Bấm **Kiểm tra webhook** để xem Zalo đã nhận địa chỉ webhook chưa. Webhook cần web chạy **https**.
+
+**Mình (admin) nhận thông báo:** mở bot trên Zalo, nhắn đúng tin **`DK ADMIN <mã>`** (mã hiện ở tab Zalo, khung *Người nhận của admin*, có nút Copy) → bot trả lời đã đăng ký → bấm **Gửi tin thử cho admin** để kiểm tra. Đã nhận Zalo thì không gửi email cảnh báo cho mình nữa (email chỉ dự phòng khi Zalo lỗi).
+
+**Khách nhận thông báo:**
+- Trang báo cáo của khách có nút **Nhận thông báo qua Zalo** → mở bot (hoặc hướng dẫn tìm bot theo tên) + tin mẫu **`DK <MÃ> <số>`** có nút Copy (VD `DK KIAQB 482913`). Khách gửi tin này cho bot → bot trả lời đã đăng ký. Mình cũng có thể copy tin này ở form khách / tab Zalo gửi cho khách.
+- Nhắn **`DK <MÃ>`** không phân biệt hoa thường, có dấu hay không (`đk kiaqb …`), nhận cả `DK KH12`. Một khách có nhiều người nhận: mỗi người tự nhắn tin DK.
+- **Dãy số 6 chữ số** (bật mặc định ở *Đăng ký an toàn*): mã khách như `KH12` dễ đoán, người lạ nhắn được thì xem được số dư của khách. Nhắn thiếu/sai dãy số → vào **Chờ gán** để mình duyệt. Tắt tuỳ chọn này thì chỉ cần `DK <MÃ>`. Đổi link báo cáo của khách thì dãy số cũng đổi (người đã đăng ký vẫn giữ).
+- **Nhóm Zalo:** thêm bot vào nhóm (qua **link chia sẻ nhóm**) rồi nhắn `DK <MÃ> <số>` **trong nhóm** → cả nhóm nhận thông báo của khách đó (gói Free: tối đa 3 nhóm, tính năng nhóm đang beta). `DK ADMIN <mã>` trong nhóm → nhóm nhận thông báo của admin.
+- Người nhận nhắn **HUY** → dừng nhận (nhắn lại tin DK để nhận lại).
+- Trang khách hiện "Đang nhận thông báo Zalo: N người".
+
+**Tab Zalo:**
+- **Chờ gán**: tin nhắn bot không khớp mã (tên hiển thị, nội dung, thời gian, gợi ý khách) → chọn khách hoặc *Admin* → **Gán** (bot nhắn xác nhận), hoặc **Bỏ qua**.
+- **Người nhận theo khách**: tin DK của từng khách, danh sách người/nhóm đang nhận → **Tắt/Bật**, **Xoá**. Người nhận đã chặn bot / không còn tương tác → tự đánh dấu *Không gửi được* (nhắn lại bot thì tự bật lại).
+- **Loại tin** (bật/tắt từng loại):
+  1. **Sắp hết ngân sách** (mặc định bật) – cùng điều kiện email cảnh báo: dưới số ngày đặt ở từng khách, tối đa 1 lần/khách/ngày, trong khung giờ ở tab Cài đặt (8–20h). Tin gồm số dư, còn chạy mấy ngày, số tiền nên nạp (đủ 15 ngày, như mã QR), STK, nội dung `NAP MÃ`, link báo cáo. Gửi khách (khi khách bật "Gửi cả cho khách") + admin. Tuỳ chọn gửi kèm ảnh QR (tốn gấp đôi hạn mức).
+  2. **Xác nhận đã nhận tiền** (mặc định bật) – khi có khoản mới (nhập tay, SePay, duyệt SePay, dán sao kê): "Em đã nhận X đ ngày dd/mm, số dư hiện tại Y đ". Không gửi khi sửa/xoá khoản, khoản âm; mặc định không gửi khoản có ngày cũ hơn 3 ngày (dán sao kê lùi ngày).
+  3. **Tổng kết tháng** (mặc định tắt) – chi phí FB, Google, phí, VAT, kết quả, giá/KQ, số dư cuối + link tháng; gửi sau khi chốt sổ tháng (hoặc từ ngày 1 – tạm tính), 1 lần/khách/tháng.
+  4. **Dữ liệu ngừng cập nhật / token lỗi** (mặc định tắt) – chỉ gửi admin.
+- **Email dự phòng**: gửi email cho khách khi Zalo lỗi hoặc khách chưa đăng ký Zalo (xác nhận nhận tiền, tổng kết tháng). Cảnh báo ngân sách: khách chưa đăng ký Zalo vẫn nhận email như cũ.
+- **Hạn mức gói Free**: 50 người dùng/bot, 3.000 tin/tháng. Tab Zalo đếm số tin đã gửi trong tháng (đỏ khi ≥ 90%), số người/nhóm đã đăng ký. Đủ 3.000 tin thì plugin tự chuyển sang email (bỏ chặn bằng ô *Đã nâng gói*).
+- **Nhật ký gửi Zalo**: 50 tin gần nhất (thời gian, người nhận, khách, loại tin, OK/lỗi + mã lỗi). **Payload webhook lạ**: dữ liệu Zalo gửi tới mà plugin chưa đọc được – gửi cho người làm plugin để chỉnh.
+- Bot chỉ nhắn được cho người **đã từng nhắn bot**. Tin nhiều (cảnh báo hàng loạt, dán sao kê nhiều dòng) được gửi dần bằng cron → nên bật Cron thật (mục 15).
+
+## 14. Hằng ngày
 - **Tiền khách chuyển** → chọn khách, ngày, số tiền (gõ `5000000` tự thành `5.000.000`) → Thêm. Nhập số âm nếu hoàn/điều chỉnh.
 - Danh sách khoản tiền lọc theo **khách + tháng** (mặc định tháng này, có *Tất cả các tháng* – 100 khoản/trang), dòng tổng của tháng. Mỗi khoản có nút **Sửa** (ngày, số tiền, khách, ghi chú) và **Xoá** (hỏi xác nhận). Khoản thuộc tháng đã chốt có nhãn *đã chốt*.
 - **Nhật ký thao tác tiền** (cuối tab, 50 dòng gần nhất): thời điểm, nguồn (Tay / SePay / Sao kê) + người làm, Thêm/Sửa/Xoá, khách, số cũ → số mới, ghi chú.
@@ -89,7 +119,7 @@ Chiến dịch chưa gán vẫn tốn tiền nhưng chưa tính cho ai → Tổn
 - Khách số dư âm: trang khách, Tổng quan, tin nhắc, email hiện **"Đang nợ X đ"** (thay cho "Còn chạy 0 ngày"); bảng tính tháng ghi "nợ chuyển từ tháng trước" (có link xem tháng trước).
 - Khách số dư âm hoặc sắp hết: **Tổng quan** → nút **Copy tin nhắc** → dán vào Zalo. Tin có số dư, số ngày còn chạy, số tiền gợi ý (15 ngày), nội dung `NAP MÃ` và link báo cáo kèm mã QR.
 
-## 14. Cron thật trên hosting (nên làm)
+## 15. Cron thật trên hosting (nên làm)
 cPanel → **Cron Jobs** → mỗi 15 phút:
 ```
 wget -q -O - https://dichvuquangcaooto.online/wp-cron.php?doing_wp_cron >/dev/null 2>&1
@@ -99,4 +129,4 @@ wget -q -O - https://dichvuquangcaooto.online/wp-cron.php?doing_wp_cron >/dev/nu
 - Phí % = chi phí tháng × (15% nếu < 10tr, 10% nếu ≥ 10tr; hoặc % riêng của khách, nhập 0 = miễn phí DV, để trống = theo bậc) – tạm tính, cố định khi chốt sổ tháng (mục 12). Hoặc phí cố định/tháng (chỉ tháng có chi tiêu).
 - VAT = 10% × chi phí quảng cáo (FB + Google), **không** tính trên phí dịch vụ. Phải thu = chi phí + phí + VAT. VD 8tr, phí 15%: phí 1.200.000, VAT 800.000, phải thu 10.000.000.
 - Số dư cuối tháng = dư đầu tháng + tiền khách chuyển − phải thu (chuyển sang tháng sau).
-- Còn chạy được = số dư ÷ (chi phí TB 7 ngày × (1 + % phí + 10% VAT); phí cố định: × 1,1). Cảnh báo email khi dưới 3 ngày (đổi theo khách), tối đa 1 email/khách/ngày, 8h–20h.
+- Còn chạy được = số dư ÷ (chi phí TB 7 ngày × (1 + % phí + 10% VAT); phí cố định: × 1,1). Cảnh báo (email + Zalo) khi dưới 3 ngày (đổi theo khách), tối đa 1 lần/khách/ngày, 8h–20h.

@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: TNA Ads Report – Báo cáo chi phí quảng cáo
- * Description: Báo cáo chi phí Facebook Ads + Google Ads cho từng khách: chi phí, phí dịch vụ, VAT, tiền khách chuyển, số dư chốt theo tháng, cảnh báo sắp hết ngân sách qua email.
- * Version: 1.4.1
+ * Description: Báo cáo chi phí Facebook Ads + Google Ads cho từng khách: chi phí, phí dịch vụ, VAT, tiền khách chuyển, số dư chốt theo tháng, cảnh báo sắp hết ngân sách qua email và Zalo Bot.
+ * Version: 1.5.0
  * Author: Tuấn Nguyễn Ads
  * Text Domain: tna-ads-report
  * Requires PHP: 7.4
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('TNAR_VERSION', '1.4.1');
+define('TNAR_VERSION', '1.5.0');
 define('TNAR_FILE', __FILE__);
 define('TNAR_DIR', plugin_dir_path(__FILE__));
 define('TNAR_URL', plugin_dir_url(__FILE__));
@@ -22,6 +22,7 @@ require_once TNAR_DIR . 'includes/class-db.php';
 require_once TNAR_DIR . 'includes/class-meta.php';
 require_once TNAR_DIR . 'includes/class-rest.php';
 require_once TNAR_DIR . 'includes/class-alert.php';
+require_once TNAR_DIR . 'includes/class-zalo.php';
 require_once TNAR_DIR . 'includes/class-report.php';
 require_once TNAR_DIR . 'includes/class-service.php';
 require_once TNAR_DIR . 'includes/class-front.php';
@@ -55,6 +56,22 @@ function tnar_defaults() {
         'zalo_phone'     => '',
         'call_phone'     => '',
         'sepay_key'      => '',
+        // 1.5.0: Zalo Bot
+        'zalo_token'         => '',
+        'zalo_secret'        => '',
+        'zalo_admin_code'    => '',
+        'zalo_bot_link'      => '',
+        'zalo_sign'          => 'Tuấn Nguyễn Ads',
+        'zalo_t_budget'      => 1,   // sắp hết ngân sách
+        'zalo_t_payment'     => 1,   // xác nhận đã nhận tiền
+        'zalo_t_monthly'     => 0,   // tổng kết tháng (mặc định tắt)
+        'zalo_t_stale'       => 0,   // dữ liệu cũ / token lỗi – chỉ admin (mặc định tắt)
+        'zalo_monthly_when'  => 'closed',
+        'zalo_skip_old'      => 1,   // không xác nhận khoản tiền có ngày cũ hơn 3 ngày
+        'zalo_budget_qr'     => 0,   // gửi kèm ảnh QR (sendPhoto)
+        'zalo_email_fallback'=> 1,   // email dự phòng khi Zalo lỗi / khách chưa đăng ký
+        'zalo_strict'        => 1,   // DK cần số xác thực 6 chữ số (chống người lạ dò mã)
+        'zalo_paid'          => 0,   // đã nâng gói (bỏ chặn 3.000 tin/tháng)
     );
 }
 
@@ -100,6 +117,7 @@ register_activation_hook(__FILE__, function () {
 
 register_deactivation_hook(__FILE__, function () {
     wp_clear_scheduled_hook('tnar_hourly');
+    wp_clear_scheduled_hook('tnar_zalo_flush');
     flush_rewrite_rules();
 });
 
@@ -114,6 +132,9 @@ add_action('tnar_hourly', function () {
     TNAR_Meta::sync_all();
     TNAR_Alert::check_all();
     TNAR_Alert::check_stale();
+    TNAR_Zalo::monthly_cron();
+    TNAR_Zalo::flush();
+    TNAR_Zalo::prune();
 });
 
 // Cập nhật plugin bằng cách tải đè không chạy hook kích hoạt → tự làm mới đường dẫn khi đổi phiên bản
@@ -130,6 +151,7 @@ add_action('init', function () {
 
 TNAR_Updater::init();
 TNAR_Rest::init();
+TNAR_Zalo::init();
 TNAR_Report::init();
 TNAR_Front::init();
 if (is_admin()) {
