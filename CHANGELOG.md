@@ -1,5 +1,8 @@
 # Lịch sử phiên bản
 
+## 1.5.1.1
+- Tổng quan: ô lọc khách theo tên/mã (không phân biệt dấu, hoa thường); dòng Tổng chỉ cộng các khách đang hiện; nhớ bộ lọc trên trình duyệt.
+
 ## 1.5.1
 - Tab Zalo: khung "Mẫu nội dung tin" – tự sửa tin sắp hết ngân sách (khách), tin tổng hợp gửi admin, xác nhận nhận tiền, tin bot trả lời DK/sai mã/HUY; biến tự điền; Xem trước, Gửi thử cho tôi, Khôi phục mẫu gốc.
 - Email dự phòng dùng chung nội dung với tin Zalo (tiêu đề sửa riêng); gợi ý nạp đủ chạy 15 ngày, khớp mã QR.
