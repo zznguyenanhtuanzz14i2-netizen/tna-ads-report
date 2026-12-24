@@ -2,13 +2,18 @@
 /**
  * Công thức tính tiền – hàm thuần (không đụng DB) để dễ kiểm thử.
  *
- * Mỗi tháng:
+ * Mỗi tháng (1.5.2):
  *   chi phí  = tổng chi tiêu FB + Google (VNĐ, làm tròn)
- *   phí DV   = % (15% nếu chi phí tháng < ngưỡng 10tr, 10% nếu >= ngưỡng)  HOẶC  số tiền cố định
- *              (phí cố định chỉ tính khi tháng đó có phát sinh chi tiêu)
+ *   phí DV   = % CỘNG THÊM trên ngân sách, tách từ SỐ TIỀN KHÁCH NẠP: phí = tiền nạp × r / (100 + r)
+ *              (VD nạp 550.000, r = 10% → phí 50.000, ngân sách QC đã gồm VAT 500.000) – theo ngày nạp; % riêng của
+ *              khách, hoặc theo bậc: 15% nếu tổng khoản nạp dương của tháng < ngưỡng 10tr, 10% nếu >= ngưỡng;
+ *              khoản âm/hoàn tiền → hoàn phí cùng công thức; số dư đầu kỳ không tính phí
+ *              HOẶC số tiền cố định – mỗi đợt chuyển khoản mới tính đúng 1 lần phí, vào tháng đầu tiên có chi tiêu
+ *              kể từ tháng chuyển khoản; 1 tháng tối đa 1 lần phí – xem fixed_plan()
  *   VAT      = chi phí quảng cáo × 10% (KHÔNG tính trên phí DV)
  *   phải thu = chi phí + phí DV + VAT
  *   dư cuối  = dư đầu (= dư cuối tháng trước) + tiền khách chuyển trong tháng − phải thu
+ * Tháng đã chốt trước 1.5.2 (params không có "r") giữ cách tính cũ (phí % trên chi phí) khi tính lại → không sinh điều chỉnh.
  */
 if (!defined('ABSPATH')) exit;
 
@@ -36,12 +41,23 @@ class TNAR_Calc {
         return substr($sd, 0, 7) === $mo && substr($sd, 8, 2) !== '01';
     }
 
-    /** Tính tiền của 1 tháng từ chi phí */
-    public static function month_charge($spend, $client, $s, $mo = null) {
+    /**
+     * Tính tiền của 1 tháng.
+     * $fee_on (1.5.2, phí cố định): true/false = tháng này có tính phí cố định không (theo fixed_plan());
+     * null = cách cũ (tháng có chi tiêu và không phải tháng lẻ đầu tiên) – chỉ dùng khi không có thông tin chuyển khoản.
+     * $pay (1.5.2, phí %): ['net' => tổng tiền nạp của tháng (gồm khoản âm), 'pos' => tổng khoản dương] → phí = fee_from_deposit(net, %),
+     * % theo bậc xét bằng 'pos'. null = cách cũ (phí % trên chi phí) – chỉ dùng cho tháng chốt trước 1.5.2.
+     */
+    public static function month_charge($spend, $client, $s, $mo = null, $fee_on = null, $pay = null) {
         $spend = (int) round((float) $spend);
         $rate  = 0.0;
         if (($client['fee_type'] ?? 'percent') === 'fixed') {
-            $fee = ($spend > 0 && !($mo && self::skip_fixed_fee($client, $mo))) ? (int) round((float) $client['fee_fixed']) : 0;
+            $on  = $fee_on === null ? !($mo && self::skip_fixed_fee($client, $mo)) : (bool) $fee_on;
+            $fee = ($spend > 0 && $on) ? (int) round((float) $client['fee_fixed']) : 0;
+        } elseif (is_array($pay)) {
+            $net  = (int) round((float) ($pay['net'] ?? 0));
+            $rate = self::fee_rate((int) round((float) ($pay['pos'] ?? max(0, $net))), $client, $s);
+            $fee  = self::fee_from_deposit($net, $rate);
         } else {
             $rate = self::fee_rate($spend, $client, $s);
             $fee  = (int) round($spend * $rate / 100);
@@ -56,9 +72,99 @@ class TNAR_Calc {
         );
     }
 
+    /**
+     * 1.5.2: phí dịch vụ % tách từ số tiền khách nạp. Phí là r% CỘNG THÊM trên ngân sách quảng cáo (ngân sách đã gồm VAT):
+     *   tiền nạp = ngân sách × (1 + r)  →  phí = round(tiền nạp × r / (100 + r)), ngân sách = tiền nạp − phí.
+     * VD r = 10%: 550.000 → 50.000; 1.100.000 → 100.000; 5.000.000 → 454.545 (ngân sách 4.545.455 = chi phí 4.132.232 + VAT 413.223).
+     * Số âm (hoàn tiền) → phí âm (hoàn phí) cùng công thức. Khoảng ngày: round(luỹ_kế_tới_to) − round(luỹ_kế_trước_from).
+     */
+    public static function fee_from_deposit($amount, $rate) {
+        $rate = (float) $rate;
+        if ($rate <= 0) return 0;
+        return (int) round((float) $amount * $rate / (100 + $rate));
+    }
+
     /** VAT chỉ tính trên chi phí quảng cáo (số nguyên VNĐ) */
     public static function vat_of($spend, $s) {
         return (int) round((float) $spend * (float) $s['vat_rate'] / 100);
+    }
+
+    /**
+     * 1.5.2 – Kế hoạch phí cố định theo tháng: "Mỗi đợt chuyển khoản mới tính đúng 1 lần phí cố định, vào tháng đầu tiên
+     * có chi tiêu kể từ tháng chuyển khoản (kể cả chính tháng đó). Một tháng tối đa 1 lần phí."
+     * - pending (0/1) = còn đợt CK chưa tính phí. Đầu kỳ: số dư đầu kỳ > 0 → pending = 1.
+     * - Tháng có ≥ 1 khoản tiền dương → pending = 1 (nhiều khoản / đợt cũ chưa tính phí + đợt mới vẫn chỉ 1).
+     * - Tháng có chi tiêu (làm tròn > 0) và pending = 1 → tính phí, pending = 0. Tháng lẻ đầu tiên (bắt đầu sau ngày 01):
+     *   không tính phí nhưng vẫn "dùng" đợt CK (pending = 0) → không phát sinh phí bất ngờ ở tháng sau khi khách không CK thêm.
+     * - Khoản âm (hoàn tiền) không tạo đợt. Tháng trước tháng bắt đầu không xét.
+     * - Tháng đã chốt: params.fx = {in, out} lưu lúc chốt → "in" (pending đầu tháng sau khi xét CK trong tháng) = in đã lưu
+     *   HOẶC in tính theo số hiện tại (khoản CK ghi thêm sau chốt vẫn tạo đợt; lệch phí nếu có vào dòng "Điều chỉnh" như mọi
+     *   số liệu cập nhật sau chốt); "out" suy từ "in" và chi phí hiện tại (chi phí cập nhật sau chốt không làm tính phí 2 lần).
+     *   Số liệu không đổi sau chốt → đúng bằng số đã chốt, không sinh điều chỉnh.
+     *   Tháng chốt trước 1.5.2 (không có fx): phí tính lại theo cách cũ (không sinh "Điều chỉnh" do đổi quy tắc),
+     *   pending suy ra bằng cách chạy thuật toán trên dữ liệu thực tế.
+     * Áp dụng cho trạng thái của mọi khách (kể cả khách %; với khách % kế hoạch không dùng tới).
+     * @param array $pay_months ['YYYY-MM' => true|số] tháng có khoản tiền dương
+     * @return array ['YYYY-MM' => ['in' => 0|1, 'out' => 0|1, 'charge' => bool, 'legacy' => bool, 'skip' => bool]]
+     */
+    public static function fixed_plan($client, $spend_by_month, $pay_months, $upto, $closings = array()) {
+        $plan = array();
+        $p = ((int) round((float) ($client['opening_balance'] ?? 0)) > 0) ? 1 : 0;
+        foreach (self::months_between($client['start_month'], $upto) as $mo) {
+            $sp  = (int) round((float) ($spend_by_month[$mo] ?? 0));
+            $pos = !empty($pay_months[$mo]);
+            $legacy = false; $cl = $client;
+            $in = ($p || $pos) ? 1 : 0;
+            if (isset($closings[$mo])) {
+                $k = $closings[$mo];
+                list($cl) = self::closing_params($k, $client, array());
+                $pp = $k['params'] ?? array();
+                if (is_string($pp)) $pp = json_decode($pp, true);
+                // giữ đợt CK lưu lúc chốt; khoản CK/chi phí ghi thêm sau khi chốt vẫn được xét (như mọi số liệu cập nhật sau chốt)
+                if (is_array($pp) && isset($pp['fx']) && is_array($pp['fx']) && isset($pp['fx']['in'])) $in = ((int) $pp['fx']['in'] || $in) ? 1 : 0;
+                else $legacy = true;
+            }
+            $skip = self::skip_fixed_fee($cl, $mo);
+            $use  = $in && $sp > 0;
+            $plan[$mo] = array(
+                'in' => $in, 'out' => $use ? 0 : $in,
+                'charge' => $legacy ? ($sp > 0 && !$skip) : ($use && !$skip),
+                'legacy' => $legacy, 'skip' => $skip,
+            );
+            $p = $plan[$mo]['out'];
+        }
+        return $plan;
+    }
+
+    /** ['YYYY-MM' => số tiền chuyển] → ['YYYY-MM' => tổng khoản dương] (dùng khi không có danh sách từng khoản: tổng tháng > 0) */
+    public static function pos_months($paid_by_month) {
+        $out = array();
+        foreach ((array) $paid_by_month as $mo => $a) if ((float) $a > 0) $out[$mo] = (int) round((float) $a);
+        return $out;
+    }
+
+    /** Tháng chốt theo quy tắc 1.5.2 (params.r >= 2: phí % trên tiền nạp) */
+    public static function closing_rule($k) {
+        $p = $k['params'] ?? array();
+        if (is_string($p)) $p = json_decode($p, true);
+        return is_array($p) && isset($p['r']) ? (int) $p['r'] : 1;
+    }
+
+    /** ['YYYY-MM' => bool] tháng tính phí cố định, từ fixed_plan() */
+    public static function fee_on_map($plan) {
+        $out = array();
+        foreach ((array) $plan as $mo => $x) $out[$mo] = !empty($x['charge']);
+        return $out;
+    }
+
+    /**
+     * Lý do phí cố định = 0 ở tháng có chi tiêu (để hiện "Phí dịch vụ: 0 đ (…)"); '' = không cần ghi chú.
+     * $row: dòng sổ cái; $client: tham số khách của tháng đó (tháng chốt: tham số lúc chốt).
+     */
+    public static function fee_zero_reason($row, $client, $mo) {
+        if (!$row || ($client['fee_type'] ?? 'percent') !== 'fixed' || (int) $row['fee'] !== 0 || (int) $row['spend'] <= 0) return '';
+        if (self::skip_fixed_fee($client, $mo)) return 'tháng lẻ đầu tiên không tính phí cố định';
+        return 'tháng không có chuyển khoản mới';
     }
 
     /** Danh sách tháng 'YYYY-MM' từ $from đến $to (bao gồm cả 2 đầu) */
@@ -96,9 +202,16 @@ class TNAR_Calc {
      *   thành dòng "Điều chỉnh tháng X" (cộng vào phải thu, có thể âm).
      * - Tháng đã chốt có thể đã "hấp thụ" điều chỉnh của tháng chốt trước nó (params.adj) → chỉ phần còn lại được chuyển tiếp.
      * - Đổi phí/VAT trong Cài đặt không ảnh hưởng tháng đã chốt (tính lại bằng tham số lưu lúc chốt).
+     * 1.5.2:
+     * @param array|null $pay_months     ['YYYY-MM' => tổng khoản nạp DƯƠNG] (bậc phí %, đợt CK phí cố định); null = suy từ tổng tháng > 0
+     * - Phí % = % × tiền nạp của tháng (paid_by_month, gồm khoản âm); bậc xét bằng tổng khoản dương của tháng.
+     * - Tháng chốt trước 1.5.2 tính lại theo cách cũ (phí % trên chi phí, phí cố định cách cũ) → không sinh điều chỉnh do đổi quy tắc.
      */
-    public static function ledger($client, $spend_by_month, $paid_by_month, $s, $upto, $closings = array()) {
+    public static function ledger($client, $spend_by_month, $paid_by_month, $s, $upto, $closings = array(), $pay_months = null) {
         $start = $client['start_month'];
+        if ($pay_months === null) $pay_months = self::pos_months($paid_by_month);
+        // 1.5.2: tháng nào tính phí cố định (theo đợt chuyển khoản)
+        $plan = self::fixed_plan($client, $spend_by_month, $pay_months, $upto, $closings);
         // Nếu có chi tiêu/tiền chuyển trước tháng bắt đầu thì vẫn bắt đầu từ tháng bắt đầu (bỏ qua dữ liệu cũ hơn)
         $rows = array();
         $balance = (int) round((float) ($client['opening_balance'] ?? 0));
@@ -108,7 +221,8 @@ class TNAR_Calc {
             if (isset($closings[$mo])) {
                 $k = $closings[$mo];
                 list($cl, $ss, $absorbed) = self::closing_params($k, $client, $s);
-                $live = self::month_charge($spend_by_month[$mo] ?? 0, $cl, $ss, $mo);
+                $pay = self::closing_rule($k) >= 2 ? array('net' => $paid, 'pos' => (int) ($pay_months[$mo] ?? 0)) : null;
+                $live = self::month_charge($spend_by_month[$mo] ?? 0, $cl, $ss, $mo, $plan[$mo]['charge'], $pay);
                 $k_adj = (int) ($k['adj'] ?? 0);
                 $d_charge = $live['total'] - ((int) $k['total'] - $k_adj);
                 $d_paid   = $paid - (int) $k['paid'];
@@ -125,11 +239,14 @@ class TNAR_Calc {
                     'opening' => (int) $k['opening'], 'paid' => (int) $k['paid'], 'closing' => (int) $k['closing'],
                     'closed' => (string) ($k['closed_at'] ?? '1'),
                     'drift' => array('charge' => $d_charge, 'paid' => $d_paid, 'open' => $d_open, 'live_total' => $live['total']),
+                    'fx' => $plan[$mo], 'rule' => self::closing_rule($k),
                 );
                 $balance = (int) $k['closing'];
                 continue;
             }
-            $c = self::month_charge($spend_by_month[$mo] ?? 0, $client, $s, $mo);
+            $c = self::month_charge($spend_by_month[$mo] ?? 0, $client, $s, $mo, $plan[$mo]['charge'], array('net' => $paid, 'pos' => (int) ($pay_months[$mo] ?? 0)));
+            $c['fx'] = $plan[$mo];
+            $c['rule'] = 2;
             $items = array(); $adj = 0;
             foreach ($pending as $src => $a) if ((int) $a !== 0) { $items[] = array('month' => (string) $src, 'amount' => (int) $a); $adj += (int) $a; }
             $pending = array();
@@ -162,21 +279,28 @@ class TNAR_Calc {
     }
 
     /** Tham số cần lưu khi chốt (để tính lại tháng đã chốt không phụ thuộc Cài đặt/phí khách sau này) */
-    public static function closing_snapshot($client, $s, $adjust_items) {
+    public static function closing_snapshot($client, $s, $adjust_items, $fx = null, $row = null) {
         $adj = array();
         foreach ((array) $adjust_items as $it) $adj[$it['month']] = ($adj[$it['month']] ?? 0) + (int) $it['amount'];
-        return array(
+        $out = array(
             's'   => array('vat_rate' => (float) $s['vat_rate'], 'tier_threshold' => (float) $s['tier_threshold'], 'fee_low' => (float) $s['fee_low'], 'fee_high' => (float) $s['fee_high']),
             'c'   => array('fee_type' => $client['fee_type'] ?? 'percent', 'fee_percent' => $client['fee_percent'] ?? null, 'fee_fixed' => (int) ($client['fee_fixed'] ?? 0), 'start_date' => self::start_date($client), 'start_month' => $client['start_month']),
             'adj' => $adj,
         );
+        // 1.5.2: trạng thái đợt CK chưa tính phí cố định (in = đầu tháng sau khi xét CK trong tháng, out = cuối tháng)
+        if (is_array($fx) && isset($fx['in'])) $out['fx'] = array('in' => (int) $fx['in'], 'out' => (int) $fx['out']);
+        // 1.5.2: r = 2 → tháng chốt bằng sổ cái 1.5.2 (phí % trên tiền nạp)
+        if (is_array($row)) $out['r'] = 2;
+        return $out;
     }
 
     /**
      * Tính tiền cho một khoảng ngày bất kỳ.
      * - Chi phí mỗi tháng làm tròn về số nguyên VNĐ trước khi tính (giống sổ cái).
-     * - Phí cố định: tháng nào có chi tiêu (đã làm tròn > 0) NẰM TRONG khoảng → cộng trọn phí tháng đó.
-     * - Phí %: mức % xét theo chi phí CẢ THÁNG (làm tròn). Phí và VAT tính kiểu luỹ kế trong tháng:
+     * - Phí cố định: tháng nào có chi tiêu (đã làm tròn > 0) NẰM TRONG khoảng VÀ tháng đó tính phí ($fee_on[tháng], theo
+     *   fixed_plan(); null = cách cũ: mọi tháng trừ tháng lẻ đầu tiên) → cộng trọn phí tháng đó.
+     * - Phí % trên chi phí (chỉ còn dùng cho tháng chốt trước 1.5.2; từ 1.5.2 range_summary truyền mức 0% và tính phí %
+     *   theo tiền nạp riêng): mức % xét theo chi phí CẢ THÁNG (làm tròn). Phí và VAT tính kiểu luỹ kế trong tháng:
      *   round(luỹ_kế_đến_to × r) − round(luỹ_kế_trước_from × r) → cộng các khoảng liền nhau = cả tháng,
      *   khoảng trọn tháng = sổ cái.
      * - Tháng trước tháng bắt đầu tính của khách: bỏ qua.
@@ -184,7 +308,7 @@ class TNAR_Calc {
      * @param array $full_by_month   ['YYYY-MM' => chi phí cả tháng]
      * @param array $before_by_month ['YYYY-MM' => chi phí từ đầu tháng (tính từ ngày bắt đầu) tới ngày trước from]
      */
-    public static function range_charge($client, $range_by_month, $full_by_month, $s, $before_by_month = array()) {
+    public static function range_charge($client, $range_by_month, $full_by_month, $s, $before_by_month = array(), $fee_on = null) {
         $spend = 0; $fee = 0; $vat = 0; $rates = array();
         $fixed = (($client['fee_type'] ?? 'percent') === 'fixed');
         foreach ($range_by_month as $mo => $sp) {
@@ -194,7 +318,8 @@ class TNAR_Calc {
             $sp     = $cum - $before;
             $spend += $sp;
             if ($fixed) {
-                if ($sp > 0 && !self::skip_fixed_fee($client, $mo)) $fee += (int) round((float) $client['fee_fixed']);
+                $on = $fee_on === null ? !self::skip_fixed_fee($client, $mo) : !empty($fee_on[$mo]);
+                if ($sp > 0 && $on) $fee += (int) round((float) $client['fee_fixed']);
             } else {
                 $full = isset($full_by_month[$mo]) ? (int) round((float) $full_by_month[$mo]) : $cum;
                 $rate = self::fee_rate($full, $client, $s);
@@ -208,16 +333,12 @@ class TNAR_Calc {
     }
 
     /**
-     * Tiền bị trừ mỗi ngày (đã gồm phí + VAT) dựa trên chi tiêu trung bình/ngày.
-     * Phí cố định đã trừ trọn trong tháng nên không cộng vào mức trừ hằng ngày.
-     * VAT chỉ tính trên chi phí: phí % → avg × (1 + r% + VAT%); phí cố định → avg × (1 + VAT%).
+     * Tiền bị trừ mỗi ngày (đã gồm VAT) dựa trên chi tiêu trung bình/ngày.
+     * 1.5.2: phí % trừ ngay khi khách nạp (không trừ dần theo chi tiêu); phí cố định trừ trọn trong tháng tính phí
+     * → cả 2 cách đều không cộng phí vào mức trừ hằng ngày: avg × (1 + VAT%). ($current_rate giữ để tương thích.)
      */
     public static function daily_burn($avg_daily_spend, $client, $current_rate, $s) {
-        $vat = (float) $s['vat_rate'] / 100;
-        if (($client['fee_type'] ?? 'percent') === 'fixed') {
-            return $avg_daily_spend * (1 + $vat);
-        }
-        return $avg_daily_spend * (1 + $current_rate / 100 + $vat);
+        return $avg_daily_spend * (1 + (float) $s['vat_rate'] / 100);
     }
 
     /** Số ngày còn chạy được; null nếu không chi tiêu (không xác định) */
@@ -230,11 +351,35 @@ class TNAR_Calc {
      * amount = ceil(max(0, burn × days − balance) / 100.000) × 100.000 ; không cần nạp → 0 (không điền số tiền).
      * burn ≤ 0 (QC đang dừng – thường vì hết tiền) tính như burn = 0: số dư âm vẫn gợi ý nạp đủ phần đang thiếu.
      */
-    public static function topup_amount($balance, $burn, $days = 15) {
+    public static function topup_amount($balance, $burn, $days = 15, $rate = 0.0) {
         $burn = max(0.0, (float) $burn);
         $need = (int) round($burn * $days - (float) $balance);
         if ($need <= 0) return 0;
+        // 1.5.2: phí % cộng thêm trên ngân sách → nạp X thì còn X / (1 + r) cho quảng cáo (đã gồm VAT) → cần nạp need × (1 + r)
+        $rate = (float) $rate;
+        if ($rate > 0) $need = (int) ceil(round($need * (1 + $rate / 100), 4));
         return intdiv($need + 99999, 100000) * 100000;
+    }
+
+    /**
+     * 1.5.2: % phí áp cho số tiền gợi ý nạp (khách %): % riêng; theo bậc → mức thấp, nếu số nạp (đã cộng phí) đạt ngưỡng
+     * thì mức cao (bậc xét theo riêng khoản nạp gợi ý). Khách phí cố định: 0.
+     */
+    public static function topup_rate($client, $s, $balance, $burn, $days = 15) {
+        if (($client['fee_type'] ?? 'percent') === 'fixed') return 0.0;
+        if (isset($client['fee_percent']) && $client['fee_percent'] !== '' && $client['fee_percent'] !== null) return max(0.0, (float) $client['fee_percent']);
+        $low = (float) $s['fee_low'];
+        return self::topup_amount($balance, $burn, $days, $low) >= (float) $s['tier_threshold'] ? (float) $s['fee_high'] : $low;
+    }
+
+    /** Số tiền gợi ý nạp đủ $days ngày (đã cộng phần phí % bị trừ khi nạp) */
+    public static function topup_for($client, $s, $balance, $burn, $days = 15) {
+        $r = self::topup_rate($client, $s, $balance, $burn, $days);
+        $a = self::topup_amount($balance, $burn, $days, $r);
+        // theo bậc: nạp theo mức cao mà chưa tới ngưỡng thì thực tế bị mức thấp → nạp tròn ngưỡng (vẫn đủ: ngưỡng/(1+cao) > số cần)
+        $tier = ($client['fee_type'] ?? 'percent') !== 'fixed' && !(isset($client['fee_percent']) && $client['fee_percent'] !== '' && $client['fee_percent'] !== null);
+        if ($tier && $a > 0 && $r === (float) $s['fee_high'] && $a < (float) $s['tier_threshold']) $a = intdiv((int) ceil((float) $s['tier_threshold']) + 99999, 100000) * 100000;
+        return $a;
     }
 
     /**

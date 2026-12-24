@@ -165,6 +165,7 @@ class TNAR_Front {
                 $back = array('tab' => 'clients', 'edit' => $r['id'] ?: 'new');
                 break;
             case 'delete_client':  $r = TNAR_Service::delete_client($p['id'] ?? 0); $back = array('tab' => 'clients'); break;
+            case 'clear_dup_manual': $r = TNAR_Service::clear_dup_manual(); $back = array('tab' => 'campaigns', 'view' => sanitize_key($p['view'] ?? ''), 'm' => sanitize_text_field($p['m'] ?? '')); break;
             case 'new_token':      $r = TNAR_Service::new_token($p['id'] ?? 0); $back = array('tab' => 'clients', 'edit' => (int) ($p['id'] ?? 0)); break;
             case 'test_alert':     $r = TNAR_Service::test_alert($p['id'] ?? 0); $back = array('tab' => 'clients', 'edit' => (int) ($p['id'] ?? 0)); break;
             case 'add_payment':
@@ -181,7 +182,7 @@ class TNAR_Front {
             case 'reopen_month':   $r = TNAR_Service::reopen_month(sanitize_text_field($p['month'] ?? ''), (int) ($p['client_id'] ?? 0)); $back = array('tab' => 'closing', 'm' => sanitize_text_field($p['month'] ?? '')); break;
             case 'check_token':    $r = TNAR_Service::check_token(); $back = array('tab' => 'settings'); break;
             case 'sync_meta':      $r = TNAR_Service::sync_meta($p['since'] ?? ''); $back = array('tab' => sanitize_key($p['tab'] ?? 'overview')); break;
-            case 'assign':         $r = TNAR_Service::assign_campaigns($p['map'] ?? array()); $back = array('tab' => 'campaigns', 'view' => sanitize_key($p['view'] ?? ''), 'm' => sanitize_text_field($p['m'] ?? '')); break;
+            case 'assign':         $r = TNAR_Service::assign_campaigns($p['map'] ?? array(), is_array($p['orig'] ?? null) ? $p['orig'] : array()); $back = array('tab' => 'campaigns', 'view' => sanitize_key($p['view'] ?? ''), 'm' => sanitize_text_field($p['m'] ?? '')); break;
             case 'owners':         $r = TNAR_Service::set_account_owners($p['owner'] ?? array()); $back = array('tab' => 'campaigns'); break;
             case 'check_update':   $r = TNAR_Service::check_update(); $back = array('tab' => 'settings'); break;
             case 'new_secret':     $r = TNAR_Service::new_secret(); $back = array('tab' => 'settings'); break;
@@ -421,7 +422,7 @@ tr.edit td{background:#f7f9ff}.tagc{display:inline-block;font-size:11px;padding:
         }
         echo '</tbody></table></div>';
         if ($clients) echo '<script>' . '(function(){var q=document.getElementById(\'tnar-ov-q\');if(!q)return;var K=\'tnar_ov_q\';var rows=[].slice.call(document.querySelectorAll(\'table.ov tr.ovr\'));var tot=document.getElementById(\'tnar-ov-tot\'),none=document.getElementById(\'tnar-ov-none\'),cnt=document.getElementById(\'tnar-ov-cnt\'); function norm(t){return (t||\'\').toLowerCase().normalize(\'NFD\').replace(/[\\u0300-\\u036f]/g,\'\').replace(/\\u0111/g,\'d\').trim();} function m(v){return (Math.round(v)||0).toLocaleString(\'vi-VN\');} function kf(v){v=Math.round(v*100)/100;return Math.abs(v-Math.round(v))<0.005?Math.round(v).toLocaleString(\'vi-VN\'):v.toLocaleString(\'vi-VN\',{maximumFractionDigits:2});} function set(k,v){var e=tot&&tot.querySelector(\'[data-t="\'+k+\'"]\');if(e)e.textContent=v;} function run(){var w=norm(q.value).split(/\\s+/).filter(Boolean),shown=0,S={fb:0,gg:0,fee:0,vat:0,total:0,paid:0,spend:0,kq:0,pos:0,neg:0}; rows.forEach(function(r){var h=norm(r.getAttribute(\'data-q\'));var ok=w.every(function(x){return h.indexOf(x)>=0;});r.style.display=ok?\'\':\'none\';if(!ok)return;shown++;if(r.getAttribute(\'data-act\')!==\'1\')return;[\'fb\',\'gg\',\'fee\',\'vat\',\'total\',\'paid\',\'spend\',\'kq\'].forEach(function(k){S[k]+=parseFloat(r.getAttribute(\'data-\'+k))||0;});var b=parseFloat(r.getAttribute(\'data-bal\'))||0;if(b>=0)S.pos+=b;else S.neg+=b;}); [\'fb\',\'gg\',\'fee\',\'vat\',\'total\',\'paid\'].forEach(function(k){set(k,m(S[k]));});set(\'kq\',kf(S.kq));set(\'cpr\',S.kq>0?m(S.spend/(Math.round(S.kq*100)/100)):\'\\u2014\');set(\'pos\',m(S.pos));set(\'neg\',m(-S.neg)); set(\'lbl\',w.length?\'T\\u1ed5ng (\'+shown+\' kh\\u00e1ch \\u0111ang l\\u1ecdc)\':\'T\\u1ed5ng (kh\\u00e1ch \\u0111ang ch\\u1ea1y)\');if(none)none.style.display=(w.length&&!shown)?\'\':\'none\';if(cnt)cnt.textContent=w.length?(\'\\u0110ang hi\\u1ec7n \'+shown+\'/\'+rows.length+\' kh\\u00e1ch\'):\'\'; try{localStorage.setItem(K,q.value);}catch(e){}} try{var v=localStorage.getItem(K);if(v)q.value=v;}catch(e){} q.addEventListener(\'input\',run);q.addEventListener(\'search\',run);run();})();' . '</script>';
-        echo '<p class="muted small">Chi phí, Phí DV, VAT, Phải thu, Đã chuyển: theo khoảng ngày đang chọn (phí cố định tính trọn phí của mỗi tháng có chi tiêu trong khoảng; tháng đã chốt sổ dùng số đã chốt, Phải thu gồm dòng điều chỉnh nếu có). VAT tính trên chi phí quảng cáo (không tính trên phí DV). Số dư hiện tại, Trừ/ngày (TB 7 ngày, gồm phí + VAT), Còn chạy: luôn tính tới hôm nay. KQ = tin nhắn + lead + cuộc gọi Facebook + chuyển đổi Google (số do Facebook/Google báo); Giá/KQ = chi phí quảng cáo ÷ KQ. Cột Link: ↗ mở báo cáo · ⧉ copy link · +đ nhập tiền. "Copy tin nhắc" hiện ở khách đang nợ hoặc sắp hết – dán vào Zalo gửi khách.</p>';
+        echo '<p class="muted small">Chi phí, Phí DV, VAT, Phải thu, Đã chuyển: theo khoảng ngày đang chọn (phí cố định: mỗi đợt chuyển khoản mới tính 1 lần phí vào tháng đầu tiên có chi tiêu kể từ tháng chuyển khoản, tháng tính phí có chi tiêu trong khoảng thì cộng trọn phí; phí %: tính trên tiền khách nạp trong khoảng; tháng đã chốt sổ dùng số đã chốt, Phải thu gồm dòng điều chỉnh nếu có). VAT tính trên chi phí quảng cáo (không tính trên phí DV). Số dư hiện tại, Trừ/ngày (TB 7 ngày, gồm VAT; phí DV trừ khi nạp/tháng tính phí), Còn chạy: luôn tính tới hôm nay. KQ = tin nhắn + lead + cuộc gọi Facebook + chuyển đổi Google (số do Facebook/Google báo); Giá/KQ = chi phí quảng cáo ÷ KQ. Cột Link: ↗ mở báo cáo · ⧉ copy link · +đ nhập tiền. "Copy tin nhắc" hiện ở khách đang nợ hoặc sắp hết – dán vào Zalo gửi khách.</p>';
 
         $meta_log = get_option('tnar_meta_log');
         $g_last = get_option('tnar_google_last');
@@ -496,11 +497,11 @@ tr.edit td{background:#f7f9ff}.tagc{display:inline-block;font-size:11px;padding:
         }
         echo '<div class="hint">Tick nếu TK chỉ chạy cho khách này: mọi chiến dịch trong TK tự tính cho khách (không cần mã). TK dùng chung nhiều khách thì <b>không tick</b>, dùng Mã khách.</div></div>';
         echo '<label>Cách tính phí dịch vụ</label><div>';
-        echo '<div class="row"><label><input type="radio" name="fee_type" value="percent" ' . checked($c['fee_type'], 'percent', false) . '> Theo % chi phí</label><input type="number" step="0.1" min="0" max="100" name="fee_percent" class="w-s" placeholder="tự động" value="' . esc_attr(($c['fee_percent'] !== null && $c['fee_percent'] !== '') ? (float) $c['fee_percent'] : '') . '">%</div>';
-        echo '<div class="hint">Để trống = theo bậc (chi phí tháng dưới ' . self::money($s['tier_threshold']) . ' đ: ' . (float) $s['fee_low'] . '%, từ mức này trở lên: ' . (float) $s['fee_high'] . '%).</div>';
+        echo '<div class="row"><label><input type="radio" name="fee_type" value="percent" ' . checked($c['fee_type'], 'percent', false) . '> Theo % số tiền nạp</label><input type="number" step="0.1" min="0" max="100" name="fee_percent" class="w-s" placeholder="tự động" value="' . esc_attr(($c['fee_percent'] !== null && $c['fee_percent'] !== '') ? (float) $c['fee_percent'] : '') . '">%</div>';
+        echo '<div class="hint">Phí % là % <b>cộng thêm trên ngân sách</b>, tách từ số tiền khách nạp theo ngày nạp: phí = tiền nạp × % ÷ (100 + %) – VD nạp 550.000, phí 10% → phí 50.000, ngân sách quảng cáo (đã gồm VAT) 500.000. Số dư đầu kỳ không tính phí. Để trống = theo bậc (tổng tiền nạp trong tháng dưới ' . self::money($s['tier_threshold']) . ' đ: ' . (float) $s['fee_low'] . '%, từ mức này trở lên: ' . (float) $s['fee_high'] . '%).</div>';
         echo '<div class="row" style="margin-top:10px"><label><input type="radio" name="fee_type" value="fixed" ' . checked($c['fee_type'], 'fixed', false) . '> Cố định</label><input type="text" name="fee_fixed" class="w-m" value="' . esc_attr($c['fee_fixed'] ? self::money($c['fee_fixed']) : '') . '"> đ/tháng</div>';
-        echo '<div class="hint">Phí cố định chỉ tính ở tháng có phát sinh chi tiêu. Đổi cách tính phí chỉ áp dụng cho các tháng <b>chưa chốt sổ</b>' . (!$is_new && ($lc = TNAR_DB::last_closed((int) $c['id'])) ? ' (đã chốt tới hết ' . self::e(mb_strtolower(self::vn_month($lc))) . ')' : '') . '.</div></div>';
-        echo '<label>Ngày bắt đầu tính</label><div>' . TNAR_Range::date_input('start_date', TNAR_Calc::start_date($c), 'Ngày bắt đầu tính') . '<div class="hint">Chi phí từ ngày này trở đi mới được tính. Tiền khách nạp trong tháng này (kể cả trước ngày bắt đầu) vẫn được cộng. Bắt đầu sau ngày 01 thì tháng lẻ đầu tiên <b>không tính phí cố định</b>.</div></div>';
+        echo '<div class="hint">Phí cố định: mỗi đợt chuyển khoản mới tính đúng 1 lần phí, vào tháng đầu tiên có chi tiêu kể từ tháng chuyển khoản (kể cả chính tháng đó); một tháng tối đa 1 lần phí. Tháng không có chuyển khoản mới (đợt trước đã tính phí) thì không tính phí. Số dư đầu kỳ &gt; 0 tính như 1 đợt chuyển khoản. Đổi cách tính phí chỉ áp dụng cho các tháng <b>chưa chốt sổ</b>' . (!$is_new && ($lc = TNAR_DB::last_closed((int) $c['id'])) ? ' (đã chốt tới hết ' . self::e(mb_strtolower(self::vn_month($lc))) . ')' : '') . '.</div></div>';
+        echo '<label>Ngày bắt đầu tính</label><div>' . TNAR_Range::date_input('start_date', TNAR_Calc::start_date($c), 'Ngày bắt đầu tính') . '<div class="hint">Chi phí từ ngày này trở đi mới được tính. Tiền khách nạp trong tháng này (kể cả trước ngày bắt đầu) vẫn được cộng. Bắt đầu sau ngày 01 thì tháng lẻ đầu tiên <b>không tính phí cố định</b> (đợt chuyển khoản của tháng đó coi như đã dùng nếu tháng lẻ có chi tiêu).</div></div>';
         echo '<label>Số dư đầu kỳ</label><div><input type="text" name="opening_balance" class="w-m" value="' . esc_attr(self::money($c['opening_balance'])) . '"> đ<div class="hint">Số dư khách còn trước tháng bắt đầu (âm = khách đang nợ, VD -2.000.000).</div></div>';
         echo '<label>Cảnh báo khi còn chạy dưới</label><div class="row"><input type="number" step="0.5" min="0" name="alert_days" class="w-s" value="' . esc_attr((float) $c['alert_days']) . '"> ngày <label><input type="checkbox" name="alert_client" value="1" ' . checked($c['alert_client'], 1, false) . '> Gửi cả cho khách</label></div>';
         $bn = tnar_banks();
@@ -581,7 +582,8 @@ tr.edit td{background:#f7f9ff}.tagc{display:inline-block;font-size:11px;padding:
         if ($un_n) echo '<div class="msg err">' . (int) $un_n . ' chiến dịch chưa gán, đã tiêu ' . self::money($un_amt) . ' đ trong tháng này. Thêm mã khách vào tên chiến dịch, hoặc chọn khách ở cột "Gán tay" rồi bấm Lưu.</div>';
 
         $how_label = array('code' => 'Theo mã', 'account' => 'TK riêng', 'manual' => 'Gán tay', 'ignore' => 'Không tính', 'none' => 'Chưa gán', 'conflict' => 'Trùng 2 mã');
-        echo '<form method="post" action="' . esc_url(self::url()) . '">' . self::hidden('assign', array('view' => $view, 'm' => $mo));
+        // 1.5.2: autocomplete=off (trình duyệt không tự điền lại select theo vị trí khi tải lại trang); chỉ gửi dòng đã đổi
+        echo '<form method="post" autocomplete="off" action="' . esc_url(self::url()) . '" onsubmit="var n=0;this.querySelectorAll(\'select[data-orig]\').forEach(function(x){var h=x.nextElementSibling;if(x.value===x.getAttribute(\'data-orig\')){x.disabled=true;if(h)h.disabled=true}else n++});if(!n){this.querySelectorAll(\'select[data-orig]\').forEach(function(x){x.disabled=false;if(x.nextElementSibling)x.nextElementSibling.disabled=false});alert(\'Chưa đổi dòng nào.\');return false}return true">' . self::hidden('assign', array('view' => $view, 'm' => $mo));
         echo '<div style="overflow-x:auto"><table><thead><tr><th>Nền tảng</th><th>Chiến dịch</th><th>Tài khoản</th><th class="num">Chi phí tháng</th><th>Đang tính cho</th><th>Gán tay</th></tr></thead><tbody>';
         if (!$rows) echo '<tr><td colspan="6" class="muted">Không có chiến dịch.</td></tr>';
         foreach ($rows as $r) {
@@ -593,13 +595,16 @@ tr.edit td{background:#f7f9ff}.tagc{display:inline-block;font-size:11px;padding:
             echo '<td class="small">' . self::e($r['account_name'] ?: TNAR_DB::fmt_account($r['platform'], $r['account_id'])) . '</td>';
             echo '<td class="num">' . self::money($r['spend']) . '</td>';
             echo '<td>' . ((int) $r['client_id'] > 0 ? '<b>' . self::e($r['client_name']) . '</b> ' : '') . '<span class="how ' . esc_attr($r['how']) . '">' . self::e($how_label[$r['how']] ?? $r['how']) . '</span></td>';
-            echo '<td><select class="sel" name="map[' . esc_attr($key) . ']"><option value="">Tự động</option><option value="-1" ' . selected($manual, '-1', false) . '>Không tính cho ai</option>';
+            echo '<td><select class="sel" autocomplete="off" name="map[' . esc_attr($key) . ']" data-orig="' . esc_attr($manual) . '" onchange="this.style.outline=this.value===this.getAttribute(\'data-orig\')?\'\':\'2px solid #f0a500\'"><option value=""' . ($manual === '' ? ' selected' : '') . '>Tự động</option><option value="-1" ' . selected($manual, '-1', false) . '>Không tính cho ai</option>';
             foreach ($clients as $c) echo '<option value="' . (int) $c['id'] . '" ' . selected($manual, (string) (int) $c['id'], false) . '>' . self::e(self::client_label($c)) . '</option>';
-            echo '</select></td></tr>';
+            echo '</select><input type="hidden" name="orig[' . esc_attr($key) . ']" value="' . esc_attr($manual) . '"></td></tr>';
         }
         echo '</tbody></table></div>';
-        if ($rows) echo '<div style="margin-top:12px"><button class="btn">Lưu gán chiến dịch</button> <span class="muted small">Thứ tự ưu tiên: Gán tay → Mã trong tên chiến dịch → TK riêng. "Tự động" = bỏ gán tay. Đổi xong, số liệu mọi tháng được tính lại.</span></div>';
-        echo '</form></div>';
+        if ($rows) echo '<div style="margin-top:12px"><button class="btn">Lưu gán chiến dịch</button> <span class="muted small">Thứ tự ưu tiên: Gán tay → Mã trong tên chiến dịch → TK riêng. "Tự động" = bỏ gán tay. Chỉ những dòng bạn đổi (viền cam) được lưu. Đổi xong, số liệu mọi tháng được tính lại.</span></div>';
+        echo '</form>';
+        // 1.5.2: dọn gán tay trùng kết quả tự động (do lỗi lưu cả bảng ở bản cũ)
+        echo '<form method="post" class="inline" style="margin-top:10px;display:block" action="' . esc_url(self::url()) . '" onsubmit="return confirm(\'Bỏ gán tay ở mọi chiến dịch mà khách gán tay TRÙNG với khách tự động (theo TK riêng hoặc mã trong tên)? Khách đang tính không đổi; chỉ chuyển về Tự động.\')">' . self::hidden('clear_dup_manual', array('view' => $view, 'm' => $mo)) . '<button class="btn sm sec">Bỏ gán tay trùng với TK riêng/mã</button> <span class="muted small">Chiến dịch "Gán tay" mà khách giống hệt kết quả tự động → về "Tự động" (để sau này đổi TK riêng/mã thì tự theo). Gán tay khác kết quả tự động và "Không tính cho ai" giữ nguyên.</span></form>';
+        echo '</div>';
     }
 
     /* ---------- Tiền khách chuyển ---------- */
@@ -802,12 +807,13 @@ tr.edit td{background:#f7f9ff}.tagc{display:inline-block;font-size:11px;padding:
             $last = $closings ? max(array_keys($closings)) : '';
             echo '<tr><td><b>' . self::e($c['name']) . '</b> <span class="muted small">' . self::e(TNAR_DB::pay_code($c)) . '</span></td><td>' . ($last ? self::e(self::vn_month($last)) : '<span class="muted">chưa chốt</span>') . '</td>';
             if ($c['start_month'] > $m) { echo '<td colspan="5" class="muted small">Bắt đầu tính từ ' . self::e(mb_strtolower(self::vn_month($c['start_month']))) . '</td><td></td></tr>'; continue; }
-            $L = TNAR_Calc::ledger($c, TNAR_DB::spend_by_month($c['id'], TNAR_Calc::start_date($c)), TNAR_DB::paid_by_month($c['id'], $today), $s, $now, $closings);
+            $L = TNAR_DB::ledger($c, $now, $closings);
             $row = $L[$m] ?? null;
             if (!$row) { echo '<td colspan="5"></td><td></td></tr>'; continue; }
             $k = $closings[$m] ?? null;
             echo '<td>' . ($k ? '<span class="tagc lock">Đã chốt</span> <span class="muted small">' . self::e(date('H:i d/m/Y', strtotime($k['closed_at']))) . ($k['closed_by'] ? ' · ' . self::e($k['closed_by']) : '') . '</span>' : '<span class="tagc">Chưa chốt – tạm tính</span>') . '</td>';
-            echo '<td class="num">' . self::money($row['total']) . ($row['adj'] ? '<div class="small muted">gồm đ.chỉnh ' . self::money($row['adj']) . '</div>' : '') . '</td><td class="num">' . self::money($row['paid']) . '</td><td class="num ' . ($row['closing'] < 0 ? 'neg' : '') . '">' . self::money($row['closing']) . '</td>';
+            $why = TNAR_Calc::fee_zero_reason($row, $k ? TNAR_Calc::closing_params($k, $c, $s)[0] : $c, $m); // 1.5.2
+            echo '<td class="num">' . self::money($row['total']) . ($row['adj'] ? '<div class="small muted">gồm đ.chỉnh ' . self::money($row['adj']) . '</div>' : '') . ($why !== '' ? '<div class="small muted">phí DV 0 đ – ' . self::e($why) . '</div>' : '') . '</td><td class="num">' . self::money($row['paid']) . '</td><td class="num ' . ($row['closing'] < 0 ? 'neg' : '') . '">' . self::money($row['closing']) . '</td>';
             $lech = '';
             if ($k) {
                 $d = $row['drift']; $tot = $d['charge'] - $d['paid'] - $d['open'];

@@ -79,7 +79,7 @@ class TNAR_Report {
         if (!$list) return null;
         $pref = ((int) ($client['pay_bank'] ?? 0) === 2) ? 2 : 1; // 0 = mặc định = TK1
         if (isset($list[$pref])) { $first = array($pref => $list[$pref]); unset($list[$pref]); $list = $first + $list; }
-        $amount  = TNAR_Calc::topup_amount($sum['balance'], $sum['burn']);
+        $amount  = TNAR_Calc::topup_for($client, $s, $sum['balance'], $sum['burn']); // 1.5.2: khách % cộng phần phí trừ khi nạp
         $content = 'NAP ' . TNAR_DB::pay_code($client);
         foreach ($list as $k => $b) {
             $q = array();
@@ -96,7 +96,7 @@ class TNAR_Report {
         $m = function ($v) { return number_format((float) $v, 0, ',', '.') . ' đ'; };
         $bal  = (int) round($sum['balance']);
         $days = ($sum['days_left'] === null || $sum['days_left'] <= 0) ? ($bal <= 0 ? '0' : '—') : number_format($sum['days_left'], 1, ',', '.');
-        $amount  = TNAR_Calc::topup_amount($sum['balance'], $sum['burn']);
+        $amount  = TNAR_Calc::topup_for($client, tnar_settings(), $sum['balance'], $sum['burn']);
         $content = 'NAP ' . TNAR_DB::pay_code($client);
         $t  = 'Em chào anh/chị ' . $client['name'] . '. Em gửi cập nhật ngân sách quảng cáo đến ' . current_time('d/m') . ":\n";
         if ($bal < 0) {
@@ -170,7 +170,10 @@ class TNAR_Report {
         }
         $fee_label = (($fc['fee_type'] ?? 'percent') === 'fixed')
             ? 'Phí dịch vụ (cố định ' . self::money($fc['fee_fixed']) . '/tháng)'
-            : 'Phí dịch vụ (' . ($row ? $pct($row['fee_rate']) : (implode(' / ', array_map($pct, $rs['rates'])) ?: '%')) . ')';
+            : 'Phí dịch vụ (' . ($row ? $pct($row['fee_rate']) : (implode(' / ', array_map($pct, $rs['rates'])) ?: '%')) . ')'
+              . ((!$row || (int) ($row['rule'] ?? 2) >= 2) ? ' – tách từ tiền nạp' : ''); // 1.5.2: tháng chốt trước 1.5.2 vẫn tính trên chi phí
+        // 1.5.2: phí cố định 0 đ ở tháng có chi tiêu → ghi lý do (không có chuyển khoản mới / tháng lẻ đầu tiên)
+        $fee_why = $row ? TNAR_Calc::fee_zero_reason($row, $fc, $mo) : '';
         $base = self::url($client);
         $hidden = get_option('permalink_structure') ? array() : array('tnar_token' => $client['token']);
         $topbtn = function ($cls = '') use ($top) { return $top ? '<button type="button" class="btn-top ' . $cls . '" data-topup>Nạp tiền</button>' : ''; };
@@ -256,7 +259,7 @@ table.camps td:not([colspan]):not(:nth-child(2))::before{display:block;font-size
   <?php if ($sum['balance'] < 0) : ?>
   <div class="hero-days"><div class="k">Tình trạng</div><div class="hd"><span class="owe">Đang nợ <?php echo esc_html(self::money(-$sum['balance'])); ?></span></div><div class="hn">vui lòng nạp thêm để quảng cáo chạy tiếp</div></div>
   <?php else : ?>
-  <div class="hero-days"><div class="k">Còn chạy</div><div class="hd<?php echo $warn ? ' low' : ''; ?>"><?php echo $sum['days_left'] === null ? '—' : esc_html(number_format(max(0, $sum['days_left']), 1, ',', '.') . ' ngày'); ?></div><div class="hn"><?php echo $sum['days_left'] === null ? 'chưa có chi tiêu 7 ngày qua' : 'theo TB 7 ngày (đã gồm phí + VAT)'; ?></div></div>
+  <div class="hero-days"><div class="k">Còn chạy</div><div class="hd<?php echo $warn ? ' low' : ''; ?>"><?php echo $sum['days_left'] === null ? '—' : esc_html(number_format(max(0, $sum['days_left']), 1, ',', '.') . ' ngày'); ?></div><div class="hn"><?php echo $sum['days_left'] === null ? 'chưa có chi tiêu 7 ngày qua' : 'theo TB 7 ngày (đã gồm VAT)'; ?></div></div>
   <?php endif; ?>
   <?php if ($top) : echo $topbtn(); elseif ($zalo || $call) : ?><div class="contact"><?php if ($zalo) : ?><a class="zl" href="https://zalo.me/<?php echo esc_attr($zalo); ?>" target="_blank" rel="noopener">Nhắn Zalo</a><?php endif; ?><?php if ($call) : ?><a class="cl" href="tel:<?php echo esc_attr($call); ?>">Gọi</a><?php endif; ?></div><?php endif; ?>
 </div>
@@ -308,8 +311,11 @@ table.camps td:not([colspan]):not(:nth-child(2))::before{display:block;font-size
   <div class="card hl"><div class="k">Tổng phải thu</div><div class="v"><?php echo esc_html(self::money($rs['total'])); ?></div></div>
   <div class="card"><div class="k">Khách đã chuyển</div><div class="v pos"><?php echo esc_html(self::money($rs['paid'])); ?></div></div>
 </div>
+<?php if ($client['fee_type'] !== 'fixed' && $client['fee_percent'] !== null && $client['fee_percent'] !== '' && (float) $client['fee_percent'] > 0) : $fp = (float) $client['fee_percent']; ?>
+<p class="note">* Phí dịch vụ <?php echo esc_html($fp); ?>% cộng thêm trên ngân sách quảng cáo, tách ngay từ số tiền anh/chị nạp: phí = tiền nạp × <?php echo esc_html($fp); ?> ÷ <?php echo esc_html(100 + $fp); ?> (VD nạp <?php echo esc_html(self::money(round(500000 * (100 + $fp) / 100))); ?> → phí <?php echo esc_html(self::money(round(500000 * $fp / 100))); ?>, ngân sách quảng cáo đã gồm VAT 500.000 đ). VAT <?php echo esc_html((float) $s['vat_rate']); ?>% tính trên chi phí quảng cáo thực chạy.</p>
+<?php endif; ?>
 <?php if ($client['fee_type'] !== 'fixed' && ($client['fee_percent'] === null || $client['fee_percent'] === '') && $to >= substr($today, 0, 7) . '-01') : ?>
-<p class="note">* Mức phí dịch vụ tháng này tạm tính theo chi phí đã chạy (<?php echo esc_html((float) $s['fee_low']); ?>% nếu dưới <?php echo esc_html(self::money($s['tier_threshold'])); ?>, <?php echo esc_html((float) $s['fee_high']); ?>% nếu từ mức này trở lên) và được chốt khi em chốt sổ tháng (đầu tháng sau). Nếu sau khi chốt Facebook/Google cập nhật lại chi phí của tháng đã chốt, phần chênh lệch sẽ ghi thành dòng "Điều chỉnh" ở tháng kế tiếp.</p>
+<p class="note">* Phí dịch vụ là % cộng thêm trên ngân sách quảng cáo, tách ngay từ số tiền anh/chị nạp: phí = tiền nạp × % ÷ (100 + %) (VD nạp 550.000, phí 10% → phí 50.000, ngân sách quảng cáo đã gồm VAT 500.000). Mức phí: <?php echo esc_html((float) $s['fee_low']); ?>% nếu tổng tiền nạp trong tháng dưới <?php echo esc_html(self::money($s['tier_threshold'])); ?>, <?php echo esc_html((float) $s['fee_high']); ?>% nếu từ mức này trở lên (mức % tạm tính theo tổng tiền nạp của tháng và được chốt khi em chốt sổ tháng). VAT <?php echo esc_html((float) $s['vat_rate']); ?>% tính trên chi phí quảng cáo thực chạy. Nếu sau khi chốt Facebook/Google cập nhật lại chi phí của tháng đã chốt, phần chênh lệch sẽ ghi thành dòng "Điều chỉnh" ở tháng kế tiếp.</p>
 <?php endif; ?>
 
 <div class="box"><h2>Kết quả <small>(<?php echo esc_html($rg['label']); ?>)</small></h2>
@@ -337,7 +343,7 @@ table.camps td:not([colspan]):not(:nth-child(2))::before{display:block;font-size
 <tr><td>(+) Khách chuyển trong tháng</td><td><?php echo esc_html(self::money($row['paid'])); ?></td></tr>
 <tr><td>Chi phí Facebook</td><td><?php echo esc_html(self::money($rs['fb'])); ?></td></tr>
 <tr><td>Chi phí Google</td><td><?php echo esc_html(self::money($rs['gg'])); ?></td></tr>
-<tr><td><?php echo esc_html($fee_label); ?></td><td><?php echo esc_html(self::money($row['fee'])); ?></td></tr>
+<tr><td><?php echo esc_html($fee_label); ?></td><td><?php echo esc_html(self::money($row['fee'])); ?><?php if ($fee_why !== '') : ?> <small>(<?php echo esc_html($fee_why); ?>)</small><?php endif; ?></td></tr>
 <tr><td>VAT <?php echo esc_html((float) $vat_shown); ?>% (trên chi phí quảng cáo)</td><td><?php echo esc_html(self::money($row['vat'])); ?></td></tr>
 <?php foreach ($row['adjust'] as $it) : ?>
 <tr class="adj"><td>Điều chỉnh <?php echo esc_html(mb_strtolower(self::vn_month($it['month']))); ?> <small>(chi phí/tiền chuyển của tháng đã chốt được cập nhật sau khi chốt)</small></td><td><?php echo esc_html(($it['amount'] > 0 ? '+' : '') . self::money($it['amount'])); ?></td></tr>
@@ -358,7 +364,7 @@ table.camps td:not([colspan]):not(:nth-child(2))::before{display:block;font-size
 <tr class="total"><td>Tổng phải thu trong khoảng</td><td><?php echo esc_html(self::money($rs['total'])); ?></td></tr>
 <tr><td>Khách đã chuyển trong khoảng</td><td><?php echo esc_html(self::money($rs['paid'])); ?></td></tr>
 </table>
-<?php if ($client['fee_type'] === 'fixed') : ?><p class="note" style="margin:10px 0 0">* Phí cố định tính trọn phí của mỗi tháng có chi tiêu nằm trong khoảng đã chọn.</p><?php endif; ?>
+<?php if ($client['fee_type'] === 'fixed') : ?><p class="note" style="margin:10px 0 0">* Phí cố định: mỗi đợt chuyển khoản mới tính 1 lần phí, vào tháng đầu tiên có chi tiêu kể từ tháng chuyển khoản (mỗi tháng tối đa 1 lần). Tháng tính phí có chi tiêu nằm trong khoảng đã chọn thì cộng trọn phí tháng đó.</p><?php endif; ?>
 </div>
 <?php endif; ?>
 

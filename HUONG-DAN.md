@@ -1,4 +1,4 @@
-# Hướng dẫn cài đặt TNA Ads Report (bản 1.5.0)
+# Hướng dẫn cài đặt TNA Ads Report (bản 1.5.2)
 
 ## 1. Cài / cập nhật plugin
 - Lần đầu: WordPress → Plugin → Cài mới → Tải plugin lên → chọn `tna-ads-report.zip` → Kích hoạt.
@@ -32,13 +32,16 @@
    - Tên chứa 2 mã khác nhau → vào danh sách "cần gán tay".
 3. **TK riêng của khách** – TK chỉ chạy cho 1 khách: chọn khách ở cột "TK riêng" → mọi chiến dịch trong TK tự về khách đó (không cần mã).
 
+Lưu gán chiến dịch (1.5.2): chỉ những dòng bạn đổi (viền cam) được lưu. Bản cũ có thể đã lưu nhầm cả bảng thành "Gán tay" – bấm **Bỏ gán tay trùng với TK riêng/mã** (dưới bảng chiến dịch) để đưa các dòng gán tay giống hệt kết quả tự động về "Tự động" (khách đang tính không đổi; gán tay khác và "Không tính cho ai" giữ nguyên).
+
 Chiến dịch chưa gán vẫn tốn tiền nhưng chưa tính cho ai → Tổng quan hiện cảnh báo đỏ, tab Tài khoản & chiến dịch có số đỏ. Đổi mã/gán lại thì mọi tháng được tính lại ngay.
 
 ## 6. Xem theo khoảng ngày
 - Trang **Tổng quan** và **link báo cáo của khách** đều có thanh chọn: Hôm nay, Hôm qua, 7 ngày qua, 30 ngày qua, Tháng này, Tháng trước, **Từ ngày → đến ngày**, **Từ tháng → đến tháng**.
 - Chi phí, phí, VAT, phải thu, đã chuyển tính theo khoảng chọn. **Số dư hiện tại** và **Còn chạy** luôn tính tới hôm nay.
-- Phí cố định: tháng nào có chi tiêu nằm trong khoảng chọn thì cộng **trọn phí tháng** đó. Phí %: mức % xét theo chi phí cả tháng.
+- Phí cố định: tháng **có tính phí** (xem mục Công thức) mà có chi tiêu nằm trong khoảng chọn thì cộng **trọn phí tháng** đó. Phí %: tính trên tiền khách nạp theo **ngày nạp** nằm trong khoảng; mức % theo tổng tiền nạp cả tháng.
 - Khi chọn trọn 1 tháng, báo cáo khách hiện thêm bảng số dư đầu tháng → cuối tháng.
+- Tổng quan có ô **Lọc khách** (gõ tên hoặc mã, không cần dấu); dòng Tổng chỉ cộng khách đang hiện; bộ lọc được nhớ trên trình duyệt.
 
 ## 7. Nạp tiền bằng mã QR (VietQR)
 - Trang quản lý → **Cài đặt** → mục *Nạp tiền*: chọn ngân hàng + nhập số TK + tên chủ TK cho **TK1** (mặc định), tuỳ chọn **TK2**; nhập số **Zalo** và **số gọi**. Chưa nhập TK thì trang khách không hiện nút Nạp tiền.
@@ -137,7 +140,15 @@ wget -q -O - https://dichvuquangcaooto.online/wp-cron.php?doing_wp_cron >/dev/nu
 ```
 
 ## Công thức
-- Phí % = chi phí tháng × (15% nếu < 10tr, 10% nếu ≥ 10tr; hoặc % riêng của khách, nhập 0 = miễn phí DV, để trống = theo bậc) – tạm tính, cố định khi chốt sổ tháng (mục 12). Hoặc phí cố định/tháng (chỉ tháng có chi tiêu).
-- VAT = 10% × chi phí quảng cáo (FB + Google), **không** tính trên phí dịch vụ. Phải thu = chi phí + phí + VAT. VD 8tr, phí 15%: phí 1.200.000, VAT 800.000, phải thu 10.000.000.
+- **Phí % (từ 1.5.2) là % cộng thêm trên ngân sách, tách từ số tiền khách nạp**, trừ ngay theo **ngày nạp**: **phí = tiền nạp × % ÷ (100 + %)**, ngân sách quảng cáo (đã gồm VAT) = tiền nạp − phí. % riêng của khách (nhập 0 = miễn phí DV), để trống = theo bậc: tổng các khoản nạp trong tháng < 10tr → 15%, ≥ 10tr → 10% (mức % tạm tính tới khi hết tháng/chốt sổ). Khoản âm (hoàn tiền) → phí âm theo cùng %. Số dư đầu kỳ **không** tính phí. Khoản nạp trong tháng bắt đầu (kể cả trước ngày bắt đầu) vẫn tính phí.
+  - VD (10%): nạp 550.000 → phí 50.000 (= 10% của 500.000), ngân sách 500.000. Nạp 1.100.000 → phí 100.000. Nạp 5.000.000 → phí 454.545, ngân sách 4.545.455 = chi phí 4.132.232 + VAT 413.223.
+  - Phí làm tròn tới đồng theo luỹ kế trong tháng (tổng các khoảng ngày = cả tháng).
+- **Phí cố định (từ 1.5.2): mỗi đợt chuyển khoản mới tính đúng 1 lần phí**, vào tháng đầu tiên có chi tiêu kể từ tháng chuyển khoản (kể cả chính tháng đó); một tháng tối đa 1 lần phí.
+  - Nhiều khoản trong 1 tháng = 1 đợt; đợt cũ chưa tính phí + đợt mới cũng chỉ 1 lần phí. Khoản âm không tạo đợt. Số dư đầu kỳ > 0 tính như 1 đợt.
+  - VD: CK 02/11 + 16/11, chạy T11 và T12, T12 không CK → phí T11, T12 = 0. CK 30/11 nhưng 01/12 mới chạy → phí T12. Khách đang nợ chạy tiếp T12 không CK → T12 không phí; CK T01 → T01 có phí.
+  - Bắt đầu sau ngày 01: tháng lẻ đầu tiên không tính phí cố định, và đợt CK của tháng đó coi như đã dùng (nếu tháng lẻ có chi tiêu) → tháng sau chỉ có phí khi có CK mới.
+  - Tháng không tính phí: bảng tính ghi "Phí dịch vụ: 0 đ (tháng không có chuyển khoản mới)".
+- Tháng đã chốt trước 1.5.2 giữ nguyên số chốt (không sinh dòng điều chỉnh vì đổi quy tắc); các tháng chưa chốt tính theo quy tắc mới.
+- VAT = 10% × chi phí quảng cáo thực chạy (FB + Google), **không** tính trên phí dịch vụ. Phải thu = chi phí + phí + VAT.
 - Số dư cuối tháng = dư đầu tháng + tiền khách chuyển − phải thu (chuyển sang tháng sau).
-- Còn chạy được = số dư ÷ (chi phí TB 7 ngày × (1 + % phí + 10% VAT); phí cố định: × 1,1). Cảnh báo (email + Zalo) khi dưới 3 ngày (đổi theo khách), tối đa 1 lần/khách/ngày, 8h–20h.
+- Còn chạy được = số dư ÷ (chi phí TB 7 ngày × 1,1) – phí DV đã trừ khi nạp (phí %) hoặc trừ trọn trong tháng tính phí (cố định) nên không tính vào mức trừ/ngày. Số tiền gợi ý nạp/QR (khách %) = (mức trừ/ngày × 15 − số dư) × (1 + % phí), làm tròn lên 100.000 đ (theo bậc: tới ngưỡng 10tr thì dùng 10%). Cảnh báo (email + Zalo) khi dưới 3 ngày (đổi theo khách), tối đa 1 lần/khách/ngày, 8h–20h.

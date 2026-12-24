@@ -452,6 +452,9 @@ class TNAR_DB {
         return self::$ctx = array('codes' => $codes, 'acc' => $acc);
     }
 
+    /** Bối cảnh gán (mã khách, TK riêng) – dùng ngoài lớp (1.5.2: dọn gán tay trùng) */
+    public static function ctx_public() { return self::ctx(true); }
+
     /** Quy tắc: gán tay > mã trong tên chiến dịch > TK riêng của khách. Trả về [client_id, how] */
     public static function decide($manual, $name, $platform, $account_id, $ctx) {
         if ($manual !== null && $manual !== '') {
@@ -574,6 +577,10 @@ class TNAR_DB {
      * - Khoảng chỉ gồm phần giữa/cuối tháng chốt → tính lại bằng tham số phí/VAT lúc chốt.
      * - Tiền chuyển: số hiện tại trong khoảng; phần chênh (số chốt − số hiện tại của cả tháng) ghi vào ngày 01 của tháng chốt.
      * Điều chỉnh của tháng chưa chốt (dòng "Điều chỉnh tháng X") ghi vào ngày 01 của tháng đó: khoảng chứa ngày 01 thì cộng vào phải thu.
+     * 1.5.2:
+     * - Phí % tách từ tiền nạp theo NGÀY NẠP (fee_from_deposit: nạp × r/(100+r)), luỹ kế trong tháng: f(nạp_luỹ_kế_tới_to) − f(nạp_luỹ_kế_trước_from)
+     *   (r theo bậc của tổng khoản dương cả tháng). Tháng chốt (quy tắc mới): khoảng chứa ngày 01 nhận phí đã chốt − phần sau khoảng.
+     * - Tháng chốt trước 1.5.2: giữ cách cũ (phí % trên chi phí, nằm trong phần chi phí).
      * Trả về thêm: adj (tổng điều chỉnh), adjust [[month, amount]], closed [tháng chốt nằm trọn trong khoảng].
      */
     public static function range_summary($client, $from, $to, $closings = null) {
@@ -582,6 +589,7 @@ class TNAR_DB {
         $cid = (int) $client['id'];
         $sd = TNAR_Calc::start_date($client);
         $sf = max($from, $sd);
+        $today = current_time('Y-m-d');
         $out = array('spend' => 0, 'fee' => 0, 'vat' => 0, 'total' => 0, 'rates' => array(), 'adj' => 0, 'adjust' => array(), 'closed' => array());
         $fb = 0; $gg = 0; $live_spend = 0; $live_fb = 0.0; $live_gg = 0.0;
         $pf = max($from, $client['start_month'] . '-01');
@@ -592,10 +600,41 @@ class TNAR_DB {
             if ($mo < $client['start_month'] || $m1 < $from || $m1 > $to) continue;
             $paid += (int) $k['paid'] - (int) round(self::paid_between($cid, $m1, date('Y-m-t', strtotime($m1))));
         }
+        $pm = self::pay_months($cid, $today);
+        $is_pct = function ($c) { return ($c['fee_type'] ?? 'percent') !== 'fixed'; };
+        // phần phí % (trên tiền nạp) tách khỏi range_charge: cho range_charge mức 0%
+        $nofee = function ($c) use ($is_pct) { if ($is_pct($c)) { $c['fee_percent'] = 0; } return $c; };
+
+        // ---- 1.5.2: phí % trên tiền nạp, theo tháng (kể cả phần trước ngày bắt đầu trong tháng bắt đầu) ----
+        if ($pf <= $to) {
+            foreach (TNAR_Calc::months_between(substr($pf, 0, 7), substr($to, 0, 7)) as $mo) {
+                $m1 = $mo . '-01'; $mt = date('Y-m-t', strtotime($m1));
+                $a = max($from, $m1); $b = min($to, $mt);
+                $k = $closings[$mo] ?? null;
+                $first = ($k && $a === $m1); // khoảng chứa ngày 01 của tháng chốt
+                // phí % trên tiền nạp
+                list($cl, $ss) = $k ? TNAR_Calc::closing_params($k, $client, $s) : array($client, $s);
+                if (!$is_pct($cl) || ($k && TNAR_Calc::closing_rule($k) < 2)) continue;
+                $rate = TNAR_Calc::fee_rate((int) ($pm[$mo] ?? 0), $cl, $ss);
+                $cum_b = (int) round(self::paid_between($cid, $m1, $b));
+                if ($first) {
+                    $net_full = (int) round(self::paid_between($cid, $m1, $mt));
+                    $f = (int) $k['fee'] - (TNAR_Calc::fee_from_deposit($net_full, $rate) - TNAR_Calc::fee_from_deposit($cum_b, $rate));
+                } else {
+                    $cum_a = $a > $m1 ? (int) round(self::paid_between($cid, $m1, date('Y-m-d', strtotime($a . ' -1 day')))) : 0;
+                    $f = TNAR_Calc::fee_from_deposit($cum_b, $rate) - TNAR_Calc::fee_from_deposit($cum_a, $rate);
+                }
+                $out['fee'] += $f; $out['total'] += $f;
+                if (!empty($pm[$mo]) || $f !== 0) $out['rates'][] = $rate;
+            }
+        }
+
         if ($sf <= $to) {
             $range = self::spend_by_month_between($cid, $sf, $to);
             $full  = self::spend_by_month($cid, $sd);
             $adj_months = array();
+            // 1.5.2: tháng nào tính phí cố định (theo đợt CK) – cùng kế hoạch với sổ cái
+            $fee_on = TNAR_Calc::fee_on_map(TNAR_Calc::fixed_plan($client, $full, $pm, substr($to, 0, 7), $closings));
             foreach (TNAR_Calc::months_between(substr($sf, 0, 7), substr($to, 0, 7)) as $mo) {
                 if ($mo < $client['start_month']) continue;
                 $m1 = $mo . '-01'; $mt = date('Y-m-t', strtotime($m1));
@@ -604,12 +643,15 @@ class TNAR_DB {
                 if (isset($closings[$mo]) && $seg_from <= $mfirst) {
                     $k = $closings[$mo];
                     list($cl, $ss, $absorbed) = TNAR_Calc::closing_params($k, $client, $s);
+                    $rule2 = TNAR_Calc::closing_rule($k) >= 2;
+                    if ($rule2) $cl = $nofee($cl);
+                    $kfee = ($rule2 && $is_pct($cl)) ? (int) $k['fee'] : 0; // phí % (tiền nạp) đã tính ở phần trên
                     $kf = (int) $k['spend_fb']; $kg = (int) $k['spend_gg'];
-                    $c = array('spend' => $kf + $kg, 'fee' => (int) $k['fee'], 'vat' => (int) $k['vat'], 'total' => (int) $k['total']);
+                    $c = array('spend' => $kf + $kg, 'fee' => (int) $k['fee'] - $kfee, 'vat' => (int) $k['vat'], 'total' => (int) $k['total'] - $kfee);
                     if ($seg_to < $mt) {
                         // phần sau khoảng (tính lại bằng tham số lúc chốt) không thuộc khoảng này
                         $a_from = date('Y-m-d', strtotime($seg_to . ' +1 day'));
-                        $after = TNAR_Calc::range_charge($cl, array($mo => self::spend_between($cid, $a_from, $mt)), $full, $ss, array($mo => self::spend_between($cid, $mfirst, $seg_to)));
+                        $after = TNAR_Calc::range_charge($cl, array($mo => self::spend_between($cid, $a_from, $mt)), $full, $ss, array($mo => self::spend_between($cid, $mfirst, $seg_to)), $fee_on);
                         if (($cl['fee_type'] ?? 'percent') === 'fixed') {
                             // phí cố định: tính trọn cho mỗi khoảng có chi tiêu (như tháng chưa chốt)
                             $after['total'] -= $after['fee']; $after['fee'] = 0;
@@ -623,22 +665,27 @@ class TNAR_DB {
                     }
                     foreach (array('spend', 'fee', 'vat', 'total') as $x) $out[$x] += $c[$x];
                     $fb += $kf; $gg += $kg;
-                    if (($cl['fee_type'] ?? 'percent') !== 'fixed') $out['rates'][] = (float) $k['fee_rate'];
+                    if ($is_pct($cl) && !$rule2) $out['rates'][] = (float) $k['fee_rate'];
                     foreach ($absorbed as $src => $a) if ((int) $a) { $out['adj'] += (int) $a; $out['adjust'][] = array('month' => (string) $src, 'amount' => (int) $a); }
                     continue;
                 }
                 $before = array();
                 if ($mfirst < $seg_from) $before[$mo] = self::spend_between($cid, $mfirst, date('Y-m-d', strtotime($seg_from . ' -1 day')));
-                list($cl, $ss) = isset($closings[$mo]) ? TNAR_Calc::closing_params($closings[$mo], $client, $s) : array($client, $s);
-                $c = TNAR_Calc::range_charge($cl, array($mo => $range[$mo] ?? 0), $full, $ss, $before);
+                if (isset($closings[$mo])) {
+                    list($cl, $ss) = TNAR_Calc::closing_params($closings[$mo], $client, $s);
+                    $legacy = TNAR_Calc::closing_rule($closings[$mo]) < 2;
+                } else {
+                    $cl = $client; $ss = $s; $legacy = false;
+                }
+                $c = TNAR_Calc::range_charge($legacy ? $cl : $nofee($cl), array($mo => $range[$mo] ?? 0), $full, $ss, $before, $fee_on);
                 $out['spend'] += $c['spend']; $out['fee'] += $c['fee']; $out['vat'] += $c['vat']; $out['total'] += $c['total'];
-                $out['rates'] = array_merge($out['rates'], $c['rates']);
+                if ($legacy) $out['rates'] = array_merge($out['rates'], $c['rates']);
                 $live_spend += $c['spend'];
                 foreach (self::daily($cid, $seg_from, $seg_to) as $r) { if ($r['platform'] === 'meta') $live_fb += $r['spend']; else $live_gg += $r['spend']; }
                 if (!isset($closings[$mo]) && $mo > $client['start_month'] && $m1 >= $sf && $m1 <= $to) $adj_months[] = $mo;
             }
             if ($adj_months && $closings) {
-                $L = TNAR_Calc::ledger($client, $full, self::paid_by_month($cid, current_time('Y-m-d')), $s, substr($to, 0, 7), $closings);
+                $L = self::ledger($client, substr($to, 0, 7), $closings);
                 foreach ($adj_months as $mo) {
                     if (empty($L[$mo]['adj'])) continue;
                     $out['adj'] += $L[$mo]['adj']; $out['total'] += $L[$mo]['adj'];
@@ -763,6 +810,28 @@ class TNAR_DB {
         return $out;
     }
 
+    /**
+     * 1.5.2: tổng các khoản tiền DƯƠNG theo tháng (đợt chuyển khoản cho phí cố định; bậc phí % theo tiền nạp);
+     * khoản âm (hoàn tiền) không tính. $upto (YYYY-MM-DD): chỉ khoản có ngày <= $upto (giống paid_by_month).
+     * @return ['YYYY-MM' => tổng khoản dương] (chỉ tháng có khoản dương)
+     */
+    public static function pay_months($client_id, $upto = '9999-12-31') {
+        global $wpdb;
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT DATE_FORMAT(pay_date, '%%Y-%%m') AS mo, SUM(amount) AS amt FROM " . self::t('payments') . " WHERE client_id = %d AND amount > 0 AND pay_date <= %s GROUP BY mo", $client_id, $upto), ARRAY_A) ?: array();
+        $out = array();
+        foreach ($rows as $r) $out[(string) $r['mo']] = (int) round((float) $r['amt']);
+        return $out;
+    }
+
+    /** 1.5.2: sổ cái của khách tới tháng $upto theo số hiện tại (tiền tới hôm nay, chốt sổ, đợt CK cho phí cố định) */
+    public static function ledger($client, $upto, $closings = null) {
+        $today = current_time('Y-m-d');
+        $cid = (int) $client['id'];
+        $s = tnar_settings();
+        if ($closings === null) $closings = self::closings($cid);
+        return TNAR_Calc::ledger($client, self::spend_by_month($cid, TNAR_Calc::start_date($client)), self::paid_by_month($cid, $today), $s, $upto, $closings, self::pay_months($cid, $today));
+    }
+
     /* ---------- Giao dịch ngân hàng (SePay) ---------- */
 
     public static function bank_tx($status, $limit = 100) {
@@ -854,7 +923,7 @@ class TNAR_DB {
         $sd = TNAR_Calc::start_date($client);
         $today = current_time('Y-m-d');
         // Số dư tới hôm nay: không cộng khoản tiền đề ngày tương lai
-        $ledger = TNAR_Calc::ledger($client, self::spend_by_month($client['id'], $sd), self::paid_by_month($client['id'], $today), $s, $upto, self::closings($client['id']));
+        $ledger = self::ledger($client, $upto);
         $cur = $ledger[$now_mo] ?? end($ledger);
 
         // Trung bình chi tiêu 7 ngày gần nhất (không tính hôm nay vì số hôm nay chưa đủ ngày)
@@ -867,7 +936,7 @@ class TNAR_DB {
             // khách mới chạy hôm nay: dùng số của hôm nay (chỉ khi hôm nay đã tới ngày bắt đầu tính)
             $avg = $today >= $sd ? self::spend_between($client['id'], $today, $today) : 0;
         }
-        $rate = TNAR_Calc::fee_rate($cur ? $cur['spend'] : 0, $client, $s);
+        $rate = $cur ? (float) $cur['fee_rate'] : 0.0;
         $burn = TNAR_Calc::daily_burn($avg, $client, $rate, $s);
         $balance = $cur ? $cur['closing'] : (int) $client['opening_balance'];
 

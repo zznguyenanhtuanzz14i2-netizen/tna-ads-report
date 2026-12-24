@@ -41,7 +41,7 @@ class TNAR_Tpl {
             'so_du_con'     => 'Số dư khi chưa nợ (X đ), rỗng khi đang nợ',
             'con_chay_ngay' => 'Số ngày còn chạy (VD 2,5; 0 khi hết/nợ)',
             'con_chay_neu_du' => 'Số ngày còn chạy, rỗng khi đang nợ (để tự bỏ dòng)',
-            'tru_moi_ngay'  => 'Chi phí trung bình/ngày (gồm phí + VAT)',
+            'tru_moi_ngay'  => 'Chi phí trung bình/ngày (gồm VAT)',
             'so_tien_nap'   => 'Số tiền nên nạp (đủ chạy ~15 ngày), rỗng khi không cần',
             'tai_khoan'     => 'Tài khoản nhận: "VPBank 123456 - TEN CHU TK" (dòng lặp cho mỗi tài khoản)',
             'ngan_hang'     => 'Tên ngân hàng nhận (dòng lặp cho mỗi tài khoản)',
@@ -86,7 +86,7 @@ class TNAR_Tpl {
                 'def' => '{danh_sach}'),
             'admin_budget_line' => array('group' => 'admin', 'type' => 'zalo', 'label' => 'Mỗi khách trong danh sách', 'rows' => 8,
                 'vars' => array_merge($cv, array('zalo_khach')),
-                'def' => "Cảnh báo ngân sách: {ten_khach} ({ma_khach})\n- Đang nợ: {so_no}\n- Số dư: {so_du_con}\n- Còn chạy khoảng: {con_chay_neu_du} ngày\n- Chi phí TB/ngày (gồm phí + VAT): {tru_moi_ngay}\n- Nên nạp: {so_tien_nap}\n- Khách đang nhận Zalo: {zalo_khach}\nBáo cáo: {link_bao_cao}"),
+                'def' => "Cảnh báo ngân sách: {ten_khach} ({ma_khach})\n- Đang nợ: {so_no}\n- Số dư: {so_du_con}\n- Còn chạy khoảng: {con_chay_neu_du} ngày\n- Chi phí TB/ngày (gồm VAT): {tru_moi_ngay}\n- Nên nạp: {so_tien_nap}\n- Khách đang nhận Zalo: {zalo_khach}\nBáo cáo: {link_bao_cao}"),
             'admin_budget_subject' => array('group' => 'admin', 'type' => 'subject', 'body' => 'admin_budget', 'label' => 'Tiêu đề email gửi admin',
                 'vars' => array('so_khach', 'ten_cac_khach', 'ngay_hom_nay', 'thoi_diem'),
                 'def' => '[Cảnh báo ngân sách] {ten_cac_khach}'),
@@ -239,7 +239,7 @@ class TNAR_Tpl {
             return array($v, array());
         }
         $bal  = (int) round($sum['balance']);
-        $need_amt = TNAR_Calc::topup_amount($sum['balance'], $sum['burn']);
+        $need_amt = TNAR_Calc::topup_for($client, $s, $sum['balance'], $sum['burn']);
         $top  = TNAR_Report::topup($client, $sum, $s);
         $days = self::days_txt($sum);
         $v += array(

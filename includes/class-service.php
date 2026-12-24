@@ -508,7 +508,7 @@ class TNAR_Service {
         foreach ($clients as $c) {
             if ($c['start_month'] > $month) { $skip++; continue; }
             $closings = TNAR_DB::closings($c['id']);
-            $L = TNAR_Calc::ledger($c, TNAR_DB::spend_by_month($c['id'], TNAR_Calc::start_date($c)), TNAR_DB::paid_by_month($c['id'], $today), $s, $month, $closings);
+            $L = TNAR_DB::ledger($c, $month, $closings);
             $n = 0;
             foreach ($L as $mo => $row) {
                 if (isset($closings[$mo])) continue;
@@ -517,7 +517,7 @@ class TNAR_Service {
                     'client_id' => (int) $c['id'], 'month' => $mo, 'spend_fb' => $fb, 'spend_gg' => $gg,
                     'fee' => (int) $row['fee'], 'vat' => (int) $row['vat'], 'adj' => (int) $row['adj'], 'total' => (int) $row['total'],
                     'paid' => (int) $row['paid'], 'opening' => (int) $row['opening'], 'closing' => (int) $row['closing'],
-                    'fee_rate' => (float) $row['fee_rate'], 'params' => wp_json_encode(TNAR_Calc::closing_snapshot($c, $s, $row['adjust'])),
+                    'fee_rate' => (float) $row['fee_rate'], 'params' => wp_json_encode(TNAR_Calc::closing_snapshot($c, $s, $row['adjust'], $row['fx'] ?? null, $row)),
                     'closed_at' => $now, 'closed_by' => mb_substr(self::$who !== '' ? self::$who : 'hệ thống', 0, 60),
                 ));
                 if ($ok) $n++;
@@ -607,7 +607,13 @@ class TNAR_Service {
     /**
      * Gán tay hàng loạt. $map['platform|account|campaign'] = '' (tự động) | '-1' (không tính) | client_id
      */
-    public static function assign_campaigns($map) {
+    /**
+     * Lưu gán tay chiến dịch. 1.5.2: chỉ lưu dòng NGƯỜI DÙNG ĐỔI – $orig[key] = giá trị gán tay lúc hiện trang (ô ẩn);
+     * thiếu $orig[key] (form cũ / bị cắt do max_input_vars) hoặc giá trị không đổi → bỏ qua (tránh trình duyệt tự điền lại
+     * select theo vị trí sau khi tải lại trang làm biến chiến dịch theo TK riêng/mã thành "Gán tay").
+     * $orig = null: gọi nội bộ/kiểm thử, lưu mọi dòng khác giá trị hiện tại (như trước).
+     */
+    public static function assign_campaigns($map, $orig = null) {
         global $wpdb;
         $t = TNAR_DB::t('campaigns');
         $valid = array();
@@ -616,6 +622,10 @@ class TNAR_Service {
         foreach ((array) $map as $key => $val) {
             $parts = explode('|', (string) $key);
             if (count($parts) !== 3 || !in_array($parts[0], array('meta', 'google'), true)) continue;
+            if ($orig !== null) {
+                if (!is_array($orig) || !array_key_exists($key, $orig)) continue;
+                if (trim((string) $orig[$key]) === trim((string) $val)) continue;
+            }
             $val = trim((string) $val);
             if ($val === '') $manual = null;
             elseif ((int) $val === -1) $manual = -1;
@@ -633,6 +643,27 @@ class TNAR_Service {
         }
         TNAR_DB::recompute_all();
         return array('ok' => true, 'msg' => $n ? "Đã cập nhật $n chiến dịch." : 'Không có thay đổi.');
+    }
+
+    /**
+     * 1.5.2: bỏ gán tay ở các chiến dịch mà gán tay TRÙNG kết quả tự động (mã trong tên / TK riêng) → về "Tự động".
+     * Không đổi khách đang tính của chiến dịch nào. Gán tay khác kết quả tự động, "Không tính cho ai" giữ nguyên.
+     */
+    public static function clear_dup_manual() {
+        global $wpdb;
+        $t = TNAR_DB::t('campaigns');
+        TNAR_DB::recompute_all();
+        $rows = $wpdb->get_results("SELECT platform, account_id, campaign_id, name, manual_client FROM $t WHERE manual_client IS NOT NULL AND manual_client > 0", ARRAY_A) ?: array();
+        $ctx = TNAR_DB::ctx_public();
+        $n = 0;
+        foreach ($rows as $r) {
+            list($auto) = TNAR_DB::decide(null, $r['name'], $r['platform'], $r['account_id'], $ctx);
+            if ((int) $auto !== (int) $r['manual_client']) continue;
+            $wpdb->query($wpdb->prepare("UPDATE $t SET manual_client = NULL WHERE platform = %s AND account_id = %s AND campaign_id = %s", $r['platform'], $r['account_id'], $r['campaign_id']));
+            $n++;
+        }
+        TNAR_DB::recompute_all();
+        return array('ok' => true, 'msg' => $n ? "Đã bỏ gán tay ở $n chiến dịch (trùng với TK riêng/mã – vẫn tính cho đúng khách cũ, nay theo Tự động)." : 'Không có gán tay nào trùng với TK riêng/mã.');
     }
 
     /** Đặt TK riêng: $owners['platform|account'] = client_id | '' (dùng chung) */

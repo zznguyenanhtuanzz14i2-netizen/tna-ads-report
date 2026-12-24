@@ -1,5 +1,13 @@
 # Lịch sử phiên bản
 
+## 1.5.2
+- Phí %: tách từ **số tiền khách nạp**, ghi theo ngày nạp – phí là % cộng thêm trên ngân sách: phí = tiền nạp × % ÷ (100 + %) (VD 10%: nạp 550.000 → phí 50.000); bậc 15%/10% xét theo tổng tiền nạp trong tháng; hoàn tiền → hoàn phí; số dư đầu kỳ không tính phí. VAT vẫn 10% × chi phí quảng cáo thực chạy.
+- Phí cố định: mỗi đợt chuyển khoản mới tính đúng 1 lần phí, vào tháng đầu tiên có chi tiêu kể từ tháng chuyển khoản; tối đa 1 lần/tháng; tháng không có CK mới ghi "Phí dịch vụ: 0 đ (tháng không có chuyển khoản mới)".
+- Trừ/ngày = chi phí TB × 1,1 (phí không trừ dần); số tiền gợi ý nạp/QR của khách % = số cần cho quảng cáo × (1 + % phí).
+- Tháng đã chốt trước 1.5.2 giữ nguyên số chốt, không sinh dòng điều chỉnh do đổi quy tắc; chốt sổ lưu thêm trạng thái đợt CK.
+- Sửa lỗi "Lưu gán chiến dịch" biến chiến dịch theo TK riêng/mã thành "Gán tay" (chỉ lưu dòng đã đổi, chặn trình duyệt tự điền lại); thêm nút "Bỏ gán tay trùng với TK riêng/mã".
+- Gồm ô lọc khách ở Tổng quan của 1.5.1.1.
+
 ## 1.5.1.1
 - Tổng quan: ô lọc khách theo tên/mã (không phân biệt dấu, hoa thường); dòng Tổng chỉ cộng các khách đang hiện; nhớ bộ lọc trên trình duyệt.
 

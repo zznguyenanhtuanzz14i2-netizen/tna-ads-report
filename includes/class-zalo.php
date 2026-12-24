@@ -574,7 +574,9 @@ class TNAR_Zalo {
         $label = (int) substr($mo, 5, 2) . '/' . substr($mo, 0, 4);
         $t  = 'Em chào anh/chị ' . $client['name'] . '. Em gửi tổng kết quảng cáo tháng ' . $label . (isset($ck[$mo]) ? ' (đã chốt sổ)' : ' (tạm tính)') . ":\n";
         $t .= '- Chi phí Facebook: ' . self::m($fb) . "\n- Chi phí Google: " . self::m($gg) . "\n";
-        $t .= '- Phí dịch vụ: ' . self::m($row['fee']) . "\n- VAT: " . self::m($row['vat']) . "\n";
+        $fc = isset($ck[$mo]) ? TNAR_Calc::closing_params($ck[$mo], $client, $s)[0] : $client;
+        $why = TNAR_Calc::fee_zero_reason($row, $fc, $mo); // 1.5.2: phí cố định 0 đ → ghi lý do
+        $t .= '- Phí dịch vụ: ' . self::m($row['fee']) . ($why !== '' ? ' (' . $why . ')' : '') . "\n- VAT: " . self::m($row['vat']) . "\n";
         if (!empty($row['adj'])) $t .= '- Điều chỉnh tháng trước: ' . ($row['adj'] > 0 ? '+' : '') . self::m($row['adj']) . "\n";
         $t .= '- Tổng phải thu: ' . self::m($row['total']) . "\n- Đã chuyển trong tháng: " . self::m($row['paid']) . "\n";
         $t .= '- Kết quả: ' . TNAR_Report::kq_fmt($kq) . ' (tin nhắn ' . (int) $res['msgs'] . ', lead ' . (int) $res['leads'] . ', cuộc gọi ' . (int) $res['calls'] . ', chuyển đổi Google ' . TNAR_Report::kq_fmt($res['conv']) . ")\n";
