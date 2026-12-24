@@ -1,4 +1,4 @@
-# Hướng dẫn cài đặt TNA Ads Report (bản 1.5.2)
+# Hướng dẫn cài đặt TNA Ads Report (bản 1.5.3)
 
 ## 1. Cài / cập nhật plugin
 - Lần đầu: WordPress → Plugin → Cài mới → Tải plugin lên → chọn `tna-ads-report.zip` → Kích hoạt.
@@ -143,12 +143,14 @@ wget -q -O - https://dichvuquangcaooto.online/wp-cron.php?doing_wp_cron >/dev/nu
 - **Phí % (từ 1.5.2) là % cộng thêm trên ngân sách, tách từ số tiền khách nạp**, trừ ngay theo **ngày nạp**: **phí = tiền nạp × % ÷ (100 + %)**, ngân sách quảng cáo (đã gồm VAT) = tiền nạp − phí. % riêng của khách (nhập 0 = miễn phí DV), để trống = theo bậc: tổng các khoản nạp trong tháng < 10tr → 15%, ≥ 10tr → 10% (mức % tạm tính tới khi hết tháng/chốt sổ). Khoản âm (hoàn tiền) → phí âm theo cùng %. Số dư đầu kỳ **không** tính phí. Khoản nạp trong tháng bắt đầu (kể cả trước ngày bắt đầu) vẫn tính phí.
   - VD (10%): nạp 550.000 → phí 50.000 (= 10% của 500.000), ngân sách 500.000. Nạp 1.100.000 → phí 100.000. Nạp 5.000.000 → phí 454.545, ngân sách 4.545.455 = chi phí 4.132.232 + VAT 413.223.
   - Phí làm tròn tới đồng theo luỹ kế trong tháng (tổng các khoảng ngày = cả tháng).
-- **Phí cố định (từ 1.5.2): mỗi đợt chuyển khoản mới tính đúng 1 lần phí**, vào tháng đầu tiên có chi tiêu kể từ tháng chuyển khoản (kể cả chính tháng đó); một tháng tối đa 1 lần phí.
-  - Nhiều khoản trong 1 tháng = 1 đợt; đợt cũ chưa tính phí + đợt mới cũng chỉ 1 lần phí. Khoản âm không tạo đợt. Số dư đầu kỳ > 0 tính như 1 đợt.
-  - VD: CK 02/11 + 16/11, chạy T11 và T12, T12 không CK → phí T11, T12 = 0. CK 30/11 nhưng 01/12 mới chạy → phí T12. Khách đang nợ chạy tiếp T12 không CK → T12 không phí; CK T01 → T01 có phí.
-  - Bắt đầu sau ngày 01: tháng lẻ đầu tiên không tính phí cố định, và đợt CK của tháng đó coi như đã dùng (nếu tháng lẻ có chi tiêu) → tháng sau chỉ có phí khi có CK mới.
-  - Tháng không tính phí: bảng tính ghi "Phí dịch vụ: 0 đ (tháng không có chuyển khoản mới)".
-- Tháng đã chốt trước 1.5.2 giữ nguyên số chốt (không sinh dòng điều chỉnh vì đổi quy tắc); các tháng chưa chốt tính theo quy tắc mới.
+- **Phí cố định (từ 1.5.3)** – xét từng tháng có chi tiêu, tối đa 1 lần phí/tháng:
+  1. Có **đợt chuyển khoản chờ tính phí** → tính phí (đợt đó coi như đã tính). Đợt bật khi tháng có khoản nạp dương (nhiều khoản trong 1 tháng = 1 đợt; khoản âm không tạo đợt), hoặc số dư đầu kỳ > 0. Tháng có khoản nạp mà chưa chạy → đợt giữ sang tháng sau có chi tiêu.
+  2. Không có đợt chờ: tháng **chạy hoàn toàn bằng tiền dư** (dư đầu tháng ≥ chi phí + VAT của tháng) → **không** tính phí; còn lại (đầu tháng đang nợ/0đ, hoặc tiền dư không đủ phủ) → **tính** phí.
+  3. Bắt đầu sau ngày 01: tháng lẻ đầu tiên miễn phí, đợt chuyển khoản của tháng đó **tính phí vào tháng kế tiếp** có chi tiêu.
+  - VD: Đức Bình Kia bắt đầu 27/11, CK 27/11 → T11 0, T12 500k. Ngọc Khánh CK T11, T12 chỉ chạy nốt tiền dư → T12 0 (nếu T12 chạy vượt tiền dư → T12 500k). Khách đang nợ chưa CK vẫn chạy → tháng đó vẫn tính phí.
+  - Tháng hiện tại đang chạy: xét theo chi phí tới hôm nay, nên phí có thể bật lên khi chi tiêu vượt tiền dư.
+  - Tháng không tính phí: bảng tính ghi "Phí dịch vụ: 0 đ (chạy bằng tiền dư của đợt chuyển trước)" hoặc "(tháng lẻ đầu tiên (phí tính vào tháng sau))".
+- Tháng đã chốt giữ nguyên số chốt theo quy tắc lúc chốt (không sinh dòng điều chỉnh vì đổi quy tắc); các tháng chưa chốt tính theo quy tắc mới.
 - VAT = 10% × chi phí quảng cáo thực chạy (FB + Google), **không** tính trên phí dịch vụ. Phải thu = chi phí + phí + VAT.
 - Số dư cuối tháng = dư đầu tháng + tiền khách chuyển − phải thu (chuyển sang tháng sau).
 - Còn chạy được = số dư ÷ (chi phí TB 7 ngày × 1,1) – phí DV đã trừ khi nạp (phí %) hoặc trừ trọn trong tháng tính phí (cố định) nên không tính vào mức trừ/ngày. Số tiền gợi ý nạp/QR (khách %) = (mức trừ/ngày × 15 − số dư) × (1 + % phí), làm tròn lên 100.000 đ (theo bậc: tới ngưỡng 10tr thì dùng 10%). Cảnh báo (email + Zalo) khi dưới 3 ngày (đổi theo khách), tối đa 1 lần/khách/ngày, 8h–20h.

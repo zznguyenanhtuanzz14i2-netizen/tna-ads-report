@@ -8,8 +8,8 @@
  *              (VD nạp 550.000, r = 10% → phí 50.000, ngân sách QC đã gồm VAT 500.000) – theo ngày nạp; % riêng của
  *              khách, hoặc theo bậc: 15% nếu tổng khoản nạp dương của tháng < ngưỡng 10tr, 10% nếu >= ngưỡng;
  *              khoản âm/hoàn tiền → hoàn phí cùng công thức; số dư đầu kỳ không tính phí
- *              HOẶC số tiền cố định – mỗi đợt chuyển khoản mới tính đúng 1 lần phí, vào tháng đầu tiên có chi tiêu
- *              kể từ tháng chuyển khoản; 1 tháng tối đa 1 lần phí – xem fixed_plan()
+ *              HOẶC số tiền cố định (1.5.3, xem fixed_step()): tháng có chi tiêu tính phí nếu có đợt CK chờ tính phí,
+ *              hoặc nếu tiền dư đầu tháng không đủ phủ chi phí + VAT của tháng; 1 tháng tối đa 1 lần phí
  *   VAT      = chi phí quảng cáo × 10% (KHÔNG tính trên phí DV)
  *   phải thu = chi phí + phí DV + VAT
  *   dư cuối  = dư đầu (= dư cuối tháng trước) + tiền khách chuyển trong tháng − phải thu
@@ -90,49 +90,35 @@ class TNAR_Calc {
     }
 
     /**
-     * 1.5.2 – Kế hoạch phí cố định theo tháng: "Mỗi đợt chuyển khoản mới tính đúng 1 lần phí cố định, vào tháng đầu tiên
-     * có chi tiêu kể từ tháng chuyển khoản (kể cả chính tháng đó). Một tháng tối đa 1 lần phí."
-     * - pending (0/1) = còn đợt CK chưa tính phí. Đầu kỳ: số dư đầu kỳ > 0 → pending = 1.
-     * - Tháng có ≥ 1 khoản tiền dương → pending = 1 (nhiều khoản / đợt cũ chưa tính phí + đợt mới vẫn chỉ 1).
-     * - Tháng có chi tiêu (làm tròn > 0) và pending = 1 → tính phí, pending = 0. Tháng lẻ đầu tiên (bắt đầu sau ngày 01):
-     *   không tính phí nhưng vẫn "dùng" đợt CK (pending = 0) → không phát sinh phí bất ngờ ở tháng sau khi khách không CK thêm.
-     * - Khoản âm (hoàn tiền) không tạo đợt. Tháng trước tháng bắt đầu không xét.
-     * - Tháng đã chốt: params.fx = {in, out} lưu lúc chốt → "in" (pending đầu tháng sau khi xét CK trong tháng) = in đã lưu
-     *   HOẶC in tính theo số hiện tại (khoản CK ghi thêm sau chốt vẫn tạo đợt; lệch phí nếu có vào dòng "Điều chỉnh" như mọi
-     *   số liệu cập nhật sau chốt); "out" suy từ "in" và chi phí hiện tại (chi phí cập nhật sau chốt không làm tính phí 2 lần).
-     *   Số liệu không đổi sau chốt → đúng bằng số đã chốt, không sinh điều chỉnh.
-     *   Tháng chốt trước 1.5.2 (không có fx): phí tính lại theo cách cũ (không sinh "Điều chỉnh" do đổi quy tắc),
-     *   pending suy ra bằng cách chạy thuật toán trên dữ liệu thực tế.
-     * Áp dụng cho trạng thái của mọi khách (kể cả khách %; với khách % kế hoạch không dùng tới).
-     * @param array $pay_months ['YYYY-MM' => true|số] tháng có khoản tiền dương
-     * @return array ['YYYY-MM' => ['in' => 0|1, 'out' => 0|1, 'charge' => bool, 'legacy' => bool, 'skip' => bool]]
+     * 1.5.3 – Quyết định phí cố định của 1 tháng (gọi tuần tự theo tháng trong ledger(), vì cần số dư đầu tháng).
+     * Xét tháng có chi tiêu (làm tròn > 0, sau ngày bắt đầu):
+     *  (1) có "đợt CK chờ tính phí" (pending) → tính phí, pending = 0.
+     *      pending bật khi: tháng có khoản nạp dương (kể cả chính tháng đó); số dư đầu kỳ > 0 (tháng bắt đầu).
+     *      Tháng lẻ đầu tiên (bắt đầu sau ngày 01): miễn phí, KHÔNG tiêu pending → phí tính vào tháng kế tiếp có chi tiêu.
+     *      Tháng có khoản nạp mà không chi tiêu: pending giữ sang tháng sau.
+     *  (2) không có pending: tháng chạy hoàn toàn bằng tiền dư (dư đầu tháng ≥ chi phí + VAT của tháng) → không phí;
+     *      ngược lại (đầu tháng đang nợ/0, hoặc tiền dư không đủ phủ) → tính phí.
+     *  (3) tối đa 1 phí/tháng.
+     * $rule: 3 = quy tắc này (tháng chưa chốt hoặc chốt bằng 1.5.3); 2 = tháng chốt 1.5.2 (phí = pending, tháng lẻ không phí);
+     * 1 = tháng chốt trước 1.5.2 (phí khi có chi tiêu, trừ tháng lẻ). Tháng chốt chỉ dùng $rule để tính lại (không sinh điều chỉnh
+     * do đổi quy tắc); pending ra khỏi tháng luôn theo (1) để tính tiếp các tháng sau.
+     * @return array ['in','out','charge','skip','cover','rule']
      */
-    public static function fixed_plan($client, $spend_by_month, $pay_months, $upto, $closings = array()) {
+    public static function fixed_step($in, $sp, $skip, $opening, $vat, $rule = 3) {
+        $cover = $opening >= $sp + $vat;
+        if ($sp <= 0 || $skip) $charge = false;
+        elseif ($rule <= 1) $charge = true;
+        elseif ($rule === 2) $charge = (bool) $in;
+        else $charge = $in || !$cover;
+        $out = ($in && $sp > 0 && !$skip) ? 0 : ($in ? 1 : 0);
+        return array('in' => $in ? 1 : 0, 'out' => $out, 'charge' => $charge, 'skip' => $skip, 'cover' => $cover, 'rule' => $rule);
+    }
+
+    /** Kế hoạch phí cố định ['YYYY-MM' => fixed_step()] – chạy sổ cái (cần số dư từng tháng) */
+    public static function fixed_plan($client, $spend_by_month, $pay_months, $upto, $closings = array(), $paid_by_month = null, $s = null) {
+        if ($s === null) $s = array('vat_rate' => 10, 'tier_threshold' => 10000000, 'fee_low' => 15, 'fee_high' => 10);
         $plan = array();
-        $p = ((int) round((float) ($client['opening_balance'] ?? 0)) > 0) ? 1 : 0;
-        foreach (self::months_between($client['start_month'], $upto) as $mo) {
-            $sp  = (int) round((float) ($spend_by_month[$mo] ?? 0));
-            $pos = !empty($pay_months[$mo]);
-            $legacy = false; $cl = $client;
-            $in = ($p || $pos) ? 1 : 0;
-            if (isset($closings[$mo])) {
-                $k = $closings[$mo];
-                list($cl) = self::closing_params($k, $client, array());
-                $pp = $k['params'] ?? array();
-                if (is_string($pp)) $pp = json_decode($pp, true);
-                // giữ đợt CK lưu lúc chốt; khoản CK/chi phí ghi thêm sau khi chốt vẫn được xét (như mọi số liệu cập nhật sau chốt)
-                if (is_array($pp) && isset($pp['fx']) && is_array($pp['fx']) && isset($pp['fx']['in'])) $in = ((int) $pp['fx']['in'] || $in) ? 1 : 0;
-                else $legacy = true;
-            }
-            $skip = self::skip_fixed_fee($cl, $mo);
-            $use  = $in && $sp > 0;
-            $plan[$mo] = array(
-                'in' => $in, 'out' => $use ? 0 : $in,
-                'charge' => $legacy ? ($sp > 0 && !$skip) : ($use && !$skip),
-                'legacy' => $legacy, 'skip' => $skip,
-            );
-            $p = $plan[$mo]['out'];
-        }
+        foreach (self::ledger($client, $spend_by_month, $paid_by_month === null ? $pay_months : $paid_by_month, $s, $upto, $closings, $pay_months) as $mo => $r) $plan[$mo] = $r['fx'];
         return $plan;
     }
 
@@ -150,10 +136,10 @@ class TNAR_Calc {
         return is_array($p) && isset($p['r']) ? (int) $p['r'] : 1;
     }
 
-    /** ['YYYY-MM' => bool] tháng tính phí cố định, từ fixed_plan() */
+    /** ['YYYY-MM' => bool] tháng tính phí cố định, từ fixed_plan() hoặc sổ cái (mỗi dòng có 'fx') */
     public static function fee_on_map($plan) {
         $out = array();
-        foreach ((array) $plan as $mo => $x) $out[$mo] = !empty($x['charge']);
+        foreach ((array) $plan as $mo => $x) $out[$mo] = !empty($x['fx']) ? !empty($x['fx']['charge']) : !empty($x['charge']);
         return $out;
     }
 
@@ -163,8 +149,10 @@ class TNAR_Calc {
      */
     public static function fee_zero_reason($row, $client, $mo) {
         if (!$row || ($client['fee_type'] ?? 'percent') !== 'fixed' || (int) $row['fee'] !== 0 || (int) $row['spend'] <= 0) return '';
-        if (self::skip_fixed_fee($client, $mo)) return 'tháng lẻ đầu tiên không tính phí cố định';
-        return 'tháng không có chuyển khoản mới';
+        $fx = $row['fx'] ?? null;
+        if (self::skip_fixed_fee($client, $mo)) return ($fx && !empty($fx['in']) && (int) ($fx['rule'] ?? 3) >= 3) ? 'tháng lẻ đầu tiên (phí tính vào tháng sau)' : 'tháng lẻ đầu tiên không tính phí cố định';
+        if ($fx && (int) ($fx['rule'] ?? 3) === 2) return 'tháng không có chuyển khoản mới'; // tháng chốt bằng 1.5.2
+        return 'chạy bằng tiền dư của đợt chuyển trước';
     }
 
     /** Danh sách tháng 'YYYY-MM' từ $from đến $to (bao gồm cả 2 đầu) */
@@ -210,19 +198,28 @@ class TNAR_Calc {
     public static function ledger($client, $spend_by_month, $paid_by_month, $s, $upto, $closings = array(), $pay_months = null) {
         $start = $client['start_month'];
         if ($pay_months === null) $pay_months = self::pos_months($paid_by_month);
-        // 1.5.2: tháng nào tính phí cố định (theo đợt chuyển khoản)
-        $plan = self::fixed_plan($client, $spend_by_month, $pay_months, $upto, $closings);
+        // 1.5.3: phí cố định quyết định tuần tự theo tháng (fixed_step): pending = đợt CK chờ tính phí
+        $pend = ((int) round((float) ($client['opening_balance'] ?? 0)) > 0) ? 1 : 0;
         // Nếu có chi tiêu/tiền chuyển trước tháng bắt đầu thì vẫn bắt đầu từ tháng bắt đầu (bỏ qua dữ liệu cũ hơn)
         $rows = array();
         $balance = (int) round((float) ($client['opening_balance'] ?? 0));
         $pending = array(); // [tháng gốc => số tiền cộng vào phải thu]
         foreach (self::months_between($start, $upto) as $mo) {
             $paid = (int) round((float) ($paid_by_month[$mo] ?? 0));
+            $sp   = (int) round((float) ($spend_by_month[$mo] ?? 0));
+            $in   = ($pend || !empty($pay_months[$mo])) ? 1 : 0;
             if (isset($closings[$mo])) {
                 $k = $closings[$mo];
                 list($cl, $ss, $absorbed) = self::closing_params($k, $client, $s);
-                $pay = self::closing_rule($k) >= 2 ? array('net' => $paid, 'pos' => (int) ($pay_months[$mo] ?? 0)) : null;
-                $live = self::month_charge($spend_by_month[$mo] ?? 0, $cl, $ss, $mo, $plan[$mo]['charge'], $pay);
+                $rule = self::closing_rule($k);
+                $pp = $k['params'] ?? array();
+                if (is_string($pp)) $pp = json_decode($pp, true);
+                // giữ đợt CK lưu lúc chốt; khoản CK ghi thêm sau khi chốt vẫn được xét (như mọi số liệu cập nhật sau chốt)
+                if ($rule >= 2 && is_array($pp) && isset($pp['fx']['in'])) $in = ((int) $pp['fx']['in'] || $in) ? 1 : 0;
+                $fx = self::fixed_step($in, $sp, self::skip_fixed_fee($cl, $mo), (int) $k['opening'], self::vat_of($sp, $ss), min(3, $rule));
+                $pend = $fx['out'];
+                $pay = $rule >= 2 ? array('net' => $paid, 'pos' => (int) ($pay_months[$mo] ?? 0)) : null;
+                $live = self::month_charge($spend_by_month[$mo] ?? 0, $cl, $ss, $mo, $fx['charge'], $pay);
                 $k_adj = (int) ($k['adj'] ?? 0);
                 $d_charge = $live['total'] - ((int) $k['total'] - $k_adj);
                 $d_paid   = $paid - (int) $k['paid'];
@@ -239,14 +236,16 @@ class TNAR_Calc {
                     'opening' => (int) $k['opening'], 'paid' => (int) $k['paid'], 'closing' => (int) $k['closing'],
                     'closed' => (string) ($k['closed_at'] ?? '1'),
                     'drift' => array('charge' => $d_charge, 'paid' => $d_paid, 'open' => $d_open, 'live_total' => $live['total']),
-                    'fx' => $plan[$mo], 'rule' => self::closing_rule($k),
+                    'fx' => $fx, 'rule' => $rule,
                 );
                 $balance = (int) $k['closing'];
                 continue;
             }
-            $c = self::month_charge($spend_by_month[$mo] ?? 0, $client, $s, $mo, $plan[$mo]['charge'], array('net' => $paid, 'pos' => (int) ($pay_months[$mo] ?? 0)));
-            $c['fx'] = $plan[$mo];
-            $c['rule'] = 2;
+            $fx = self::fixed_step($in, $sp, self::skip_fixed_fee($client, $mo), $balance, self::vat_of($sp, $s), 3);
+            $pend = $fx['out'];
+            $c = self::month_charge($spend_by_month[$mo] ?? 0, $client, $s, $mo, $fx['charge'], array('net' => $paid, 'pos' => (int) ($pay_months[$mo] ?? 0)));
+            $c['fx'] = $fx;
+            $c['rule'] = 3;
             $items = array(); $adj = 0;
             foreach ($pending as $src => $a) if ((int) $a !== 0) { $items[] = array('month' => (string) $src, 'amount' => (int) $a); $adj += (int) $a; }
             $pending = array();
@@ -289,8 +288,8 @@ class TNAR_Calc {
         );
         // 1.5.2: trạng thái đợt CK chưa tính phí cố định (in = đầu tháng sau khi xét CK trong tháng, out = cuối tháng)
         if (is_array($fx) && isset($fx['in'])) $out['fx'] = array('in' => (int) $fx['in'], 'out' => (int) $fx['out']);
-        // 1.5.2: r = 2 → tháng chốt bằng sổ cái 1.5.2 (phí % trên tiền nạp)
-        if (is_array($row)) $out['r'] = 2;
+        // r: quy tắc lúc chốt (2 = 1.5.2, 3 = 1.5.3 – phí cố định theo đợt CK + tiền dư); phí % trên tiền nạp từ r >= 2
+        if (is_array($row)) $out['r'] = (int) ($row['rule'] ?? 3);
         return $out;
     }
 

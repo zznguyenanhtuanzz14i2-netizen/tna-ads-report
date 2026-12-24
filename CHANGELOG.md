@@ -1,5 +1,12 @@
 # Lịch sử phiên bản
 
+## 1.5.3
+- Phí cố định – quy tắc mới, xét từng tháng có chi tiêu (tối đa 1 phí/tháng): có đợt chuyển khoản chờ tính phí (khoản nạp mới hoặc số dư đầu kỳ dương) → tính phí; không có đợt chờ thì chỉ miễn phí khi tháng chạy hoàn toàn bằng tiền dư (dư đầu tháng ≥ chi phí + VAT), khách đang nợ/hết tiền vẫn chạy → vẫn tính phí.
+- Sửa lỗi 1.5.2: tháng lẻ đầu tiên (bắt đầu sau ngày 01) không còn "tiêu" đợt chuyển khoản – phí tính vào tháng kế tiếp có chi tiêu (VD Đức Bình Kia: T11 0, T12 500k).
+- Sửa lỗi 1.5.2: khách đang nợ, chưa chuyển khoản nhưng vẫn chạy bị mất phí cố định (VD A Hảo) – nay tính phí.
+- Ghi chú phí 0 đ: "chạy bằng tiền dư của đợt chuyển trước" / "tháng lẻ đầu tiên (phí tính vào tháng sau)".
+- Tháng đã chốt giữ nguyên số chốt (chốt 1.5.2 giữ quy tắc 1.5.2 cho tháng đó, không sinh điều chỉnh); chốt sổ lưu quy tắc r=3. Phí % không đổi.
+
 ## 1.5.2
 - Phí %: tách từ **số tiền khách nạp**, ghi theo ngày nạp – phí là % cộng thêm trên ngân sách: phí = tiền nạp × % ÷ (100 + %) (VD 10%: nạp 550.000 → phí 50.000); bậc 15%/10% xét theo tổng tiền nạp trong tháng; hoàn tiền → hoàn phí; số dư đầu kỳ không tính phí. VAT vẫn 10% × chi phí quảng cáo thực chạy.
 - Phí cố định: mỗi đợt chuyển khoản mới tính đúng 1 lần phí, vào tháng đầu tiên có chi tiêu kể từ tháng chuyển khoản; tối đa 1 lần/tháng; tháng không có CK mới ghi "Phí dịch vụ: 0 đ (tháng không có chuyển khoản mới)".

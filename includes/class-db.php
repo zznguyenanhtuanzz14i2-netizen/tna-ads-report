@@ -633,8 +633,9 @@ class TNAR_DB {
             $range = self::spend_by_month_between($cid, $sf, $to);
             $full  = self::spend_by_month($cid, $sd);
             $adj_months = array();
-            // 1.5.2: tháng nào tính phí cố định (theo đợt CK) – cùng kế hoạch với sổ cái
-            $fee_on = TNAR_Calc::fee_on_map(TNAR_Calc::fixed_plan($client, $full, $pm, substr($to, 0, 7), $closings));
+            // tháng nào tính phí cố định: lấy đúng quyết định của sổ cái (1.5.3 cần số dư đầu tháng)
+            $L = self::ledger($client, max(substr($to, 0, 7), $client['start_month']), $closings);
+            $fee_on = TNAR_Calc::fee_on_map($L);
             foreach (TNAR_Calc::months_between(substr($sf, 0, 7), substr($to, 0, 7)) as $mo) {
                 if ($mo < $client['start_month']) continue;
                 $m1 = $mo . '-01'; $mt = date('Y-m-t', strtotime($m1));
@@ -685,7 +686,6 @@ class TNAR_DB {
                 if (!isset($closings[$mo]) && $mo > $client['start_month'] && $m1 >= $sf && $m1 <= $to) $adj_months[] = $mo;
             }
             if ($adj_months && $closings) {
-                $L = self::ledger($client, substr($to, 0, 7), $closings);
                 foreach ($adj_months as $mo) {
                     if (empty($L[$mo]['adj'])) continue;
                     $out['adj'] += $L[$mo]['adj']; $out['total'] += $L[$mo]['adj'];

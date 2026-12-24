@@ -172,7 +172,7 @@ class TNAR_Report {
             ? 'Phí dịch vụ (cố định ' . self::money($fc['fee_fixed']) . '/tháng)'
             : 'Phí dịch vụ (' . ($row ? $pct($row['fee_rate']) : (implode(' / ', array_map($pct, $rs['rates'])) ?: '%')) . ')'
               . ((!$row || (int) ($row['rule'] ?? 2) >= 2) ? ' – tách từ tiền nạp' : ''); // 1.5.2: tháng chốt trước 1.5.2 vẫn tính trên chi phí
-        // 1.5.2: phí cố định 0 đ ở tháng có chi tiêu → ghi lý do (không có chuyển khoản mới / tháng lẻ đầu tiên)
+        // phí cố định 0 đ ở tháng có chi tiêu → ghi lý do (chạy bằng tiền dư / tháng lẻ đầu tiên)
         $fee_why = $row ? TNAR_Calc::fee_zero_reason($row, $fc, $mo) : '';
         $base = self::url($client);
         $hidden = get_option('permalink_structure') ? array() : array('tnar_token' => $client['token']);
@@ -364,7 +364,7 @@ table.camps td:not([colspan]):not(:nth-child(2))::before{display:block;font-size
 <tr class="total"><td>Tổng phải thu trong khoảng</td><td><?php echo esc_html(self::money($rs['total'])); ?></td></tr>
 <tr><td>Khách đã chuyển trong khoảng</td><td><?php echo esc_html(self::money($rs['paid'])); ?></td></tr>
 </table>
-<?php if ($client['fee_type'] === 'fixed') : ?><p class="note" style="margin:10px 0 0">* Phí cố định: mỗi đợt chuyển khoản mới tính 1 lần phí, vào tháng đầu tiên có chi tiêu kể từ tháng chuyển khoản (mỗi tháng tối đa 1 lần). Tháng tính phí có chi tiêu nằm trong khoảng đã chọn thì cộng trọn phí tháng đó.</p><?php endif; ?>
+<?php if ($client['fee_type'] === 'fixed') : ?><p class="note" style="margin:10px 0 0">* Phí cố định: tháng có chi tiêu tính phí khi có đợt chuyển khoản mới chờ tính phí, hoặc khi tiền dư đầu tháng không đủ cho chi phí + VAT của tháng; tháng chạy hoàn toàn bằng tiền dư không tính phí (mỗi tháng tối đa 1 lần). Tháng tính phí có chi tiêu nằm trong khoảng đã chọn thì cộng trọn phí tháng đó.</p><?php endif; ?>
 </div>
 <?php endif; ?>
 
